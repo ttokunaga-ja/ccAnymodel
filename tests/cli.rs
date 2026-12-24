@@ -1045,10 +1045,11 @@ const ASSET: &str = if cfg!(target_os = "macos") {
     "cc-anymodel-linux-x64"
 };
 
-/// Serves files from $FAKE_RELEASE by the last part of the URL.
+/// Serves files from $FAKE_RELEASE by the last part of the URL. `latest` is
+/// where the release page redirects to, which `-w` prints.
 const FAKE_CURL: &str = r#"#!/bin/sh
 o=
-while [ $# -gt 1 ]; do [ "$1" = -o ] && o=$2; shift; done
+while [ $# -gt 1 ]; do [ "$1" = -o ] && o=$2; [ "$1" = -w ] && o=; shift; done
 echo "$1" >> "$FAKE_RELEASE/urls"
 [ -e "$FAKE_RELEASE/${1##*/}" ] || { echo "404" >&2; exit 22; }
 if [ -n "$o" ]; then exec > "$o"; fi
@@ -1058,7 +1059,10 @@ cat "$FAKE_RELEASE/${1##*/}"
 /// A fake release `tag` whose binary says it is `version`.
 fn with_release(s: &Sandbox, tag: &str, version: &str) {
     s.executable("bin/curl", FAKE_CURL.as_bytes());
-    s.write("release/latest", &format!(r#"{{"tag_name":"{tag}"}}"#));
+    s.write(
+        "release/latest",
+        &format!("https://github.com/x/y/releases/tag/{tag}"),
+    );
     let binary = format!("#!/bin/sh\necho cc-anymodel {version}\n");
     s.write(&format!("release/{ASSET}"), &binary);
     let hash: String = Sha256::digest(&binary)

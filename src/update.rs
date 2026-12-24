@@ -9,7 +9,6 @@ use std::path::Path;
 use std::process::Command;
 
 const REPO: &str = "https://github.com/ttokunaga-ja/ccAnymodel";
-const LATEST: &str = "https://api.github.com/repos/ttokunaga-ja/ccAnymodel/releases/latest";
 const ASSET: &str = if cfg!(target_os = "macos") {
     "cc-anymodel-macos"
 } else {
@@ -79,23 +78,36 @@ fn install(new: &Path, bytes: &[u8], version: &str) -> Result<()> {
     Ok(())
 }
 
+/// Read from where the release page redirects to: GitHub's API allows only 60
+/// requests an hour from one address without a login.
 fn latest() -> Result<Version> {
-    let release: serde_json::Value =
-        serde_json::from_slice(&get(LATEST)?).context("リリースの情報を読めません")?;
-    release["tag_name"]
-        .as_str()
-        .and_then(|t| parse(t.strip_prefix('v')?))
+    let to = curl(&[
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{redirect_url}",
+        &format!("{REPO}/releases/latest"),
+    ])?;
+    String::from_utf8_lossy(&to)
+        .rsplit_once("/tag/v")
+        .and_then(|(_, v)| parse(v.trim()))
         .context("最新のリリースの版を読み取れません")
 }
 
 fn get(url: &str) -> Result<Vec<u8>> {
+    curl(&["-L", url])
+}
+
+fn curl(args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "120", url])
+        .args(["-fsS", "--max-time", "120"])
+        .args(args)
         .output()
         .context("curl を実行できません")?;
     if !out.status.success() {
         bail!(
-            "ダウンロードできませんでした（{url}）: {}",
+            "ダウンロードできませんでした（{}）: {}",
+            args[args.len() - 1],
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
