@@ -45,9 +45,10 @@ impl Sandbox {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let s = Self { dir };
-        for d in ["home", "bin", "rec", "work/.git"] {
+        for d in ["home", "bin", "rec"] {
             std::fs::create_dir_all(s.path(d)).unwrap();
         }
+        s.write("work/.git/HEAD", "ref: refs/heads/main\n");
         s.write("bin/claude", FAKE);
         s.chmod("bin/claude", 0o755);
         s
@@ -585,7 +586,7 @@ fn config_overrides_and_validation() {
     bad.extend(
         [
             "typo = 1\n",
-            "[providers.openai]\n",
+            "[providers.gemini]\n",
             "[providers.zai]\neffort = \"high\"\n",
             "config_dir = \"~/.claude\"\n",
             "config_dir = \"~/.claude/sub\"\n",
@@ -690,8 +691,10 @@ fn harmless_settings_and_settings_outside_the_repository_are_fine() {
     // Above the repository root.
     s.write(".claude/settings.json", r#"{"apiKeyHelper":"x"}"#);
     s.ok(&["-zai"]);
-    // Outside a repository only the current directory counts.
+    // Outside a repository only the current directory counts. Like git, an
+    // empty .git directory does not make one.
     std::fs::create_dir_all(s.path("plain/sub")).unwrap();
+    std::fs::create_dir_all(s.path("plain/.git")).unwrap();
     s.write("plain/.claude/settings.json", r#"{"apiKeyHelper":"x"}"#);
     let status = s
         .cmd(&["-zai"])
@@ -720,14 +723,7 @@ fn version_and_help() {
 #[test]
 fn unfinished_features_fail_clearly() {
     let s = Sandbox::ready();
-    for args in [
-        &["-openai"][..],
-        &["-openai", "-p", "x"],
-        &["-openai", "--help"],
-        &["handoff", "x"],
-        &["update"],
-        &["uninstall"],
-    ] {
+    for args in [&["handoff", "x"][..], &["update"], &["uninstall"]] {
         let o = s.run(args);
         assert!(!o.status.success(), "{args:?}");
         assert!(err(&o).contains("まだ使えません"), "{}", err(&o));
@@ -846,4 +842,276 @@ fn the_main_settings_are_never_suggested_for_editing() {
     assert!(err(&o).contains("別のフォルダ"), "{}", err(&o));
     assert!(!err(&o).contains("外してください"), "{}", err(&o));
     assert!(!s.launched());
+}
+
+// --- -openai and its relay --------------------------------------------------
+
+const RELAY: &str = "home/.local/share/cc-anymodel/relay";
+
+/// Stands in for the relay's Python: records what it was given, reports a port
+/// and lives as long as its parent, as relay/relay.py does.
+const FAKE_PYTHON: &str = r#"#!/bin/sh
+dir=$(cd "$(dirname "$0")/../../../../../../.." && pwd)/rec
+read -r given
+printf '%s' "$given" > "$dir/relay-given"
+printf '%s\0' "$@" > "$dir/relay-args"
+env -0 > "$dir/relay-env"
+echo $$ > "$dir/relay-pid"
+[ -e "$dir/relay-fails" ] && { echo "boom from python" >&2; exit 3; }
+echo 45678
+exec >&-
+while [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$PPID" ]; do sleep 0.1; done
+"#;
+
+/// Puts a fake relay where `init -openai` installs the real one.
+fn with_relay() -> Sandbox {
+    let s = Sandbox::ready();
+    s.key("openai");
+    s.write(
+        "bin/uv",
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" >> \"$FAKE_REC/uv-args\"\n[ \"$1\" = venv ] && mkdir -p venv/bin && cp \"$FAKE_PYTHON\" venv/bin/python\n[ -z \"$FAKE_UV_FAILS\" ]\n",
+    );
+    s.chmod("bin/uv", 0o755);
+    s.write("python", FAKE_PYTHON);
+    s.chmod("python", 0o755);
+    let o = s
+        .cmd(&["init", "-openai"])
+        .env("FAKE_PYTHON", s.path("python"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    s
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn openai_goes_through_the_relay_and_claude_never_sees_the_key() {
+    let s = with_relay();
+    let o = s
+        .cmd(&["-openai", "-p", "x"])
+        .env("OPENAI_API_KEY", "parent-key")
+        .env("LITELLM_LOG", "DEBUG")
+        .env("NO_PROXY", "example.com")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let env = s.env();
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:45678");
+    assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-6.2-sol");
+    assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "gpt-6-luna");
+    assert_eq!(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "272000");
+    assert_eq!(env["CLAUDE_CODE_ALWAYS_ENABLE_EFFORT"], "1");
+    assert_eq!(env["NO_PROXY"], "example.com,127.0.0.1");
+    assert!(!env.values().any(|v| v.contains(KEY)));
+
+    let given: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(s.path("rec/relay-given")).unwrap()).unwrap();
+    assert_eq!(given["key"], KEY);
+    assert_eq!(given["upstream"], "https://api.openai.com/v1");
+    assert_eq!(given["token"], env["ANTHROPIC_AUTH_TOKEN"].as_str());
+    assert!(env["ANTHROPIC_AUTH_TOKEN"].len() >= 32);
+    // The key is in neither argv nor the environment, which `ps` can show.
+    assert!(
+        !String::from_utf8_lossy(&std::fs::read(s.path("rec/relay-args")).unwrap()).contains(KEY)
+    );
+    let relay_env = read_env(&s.path("rec/relay-env"));
+    assert!(!relay_env.values().any(|v| v.contains(KEY)));
+    assert!(!relay_env.contains_key("OPENAI_API_KEY") && !relay_env.contains_key("LITELLM_LOG"));
+
+    let first = env["ANTHROPIC_AUTH_TOKEN"].clone();
+    s.ok(&["-openai", "-p", "x"]);
+    assert_ne!(
+        first,
+        s.env()["ANTHROPIC_AUTH_TOKEN"],
+        "one token per launch"
+    );
+}
+
+#[test]
+fn the_relay_stops_when_claude_exits_or_is_killed() {
+    let s = with_relay();
+    for mode in ["", "term"] {
+        s.cmd(&["-openai", "-p", "x"])
+            .env("FAKE_MODE", mode)
+            .output()
+            .unwrap();
+        let pid = std::fs::read_to_string(s.path("rec/relay-pid")).unwrap();
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !alive(pid.trim())
+        });
+        assert!(gone, "relay {pid} outlived claude ({mode})");
+    }
+}
+
+#[test]
+fn a_relay_that_fails_to_start_stops_the_launch_with_its_reason() {
+    let s = with_relay();
+    s.write("rec/relay-fails", "");
+    let o = s.run(&["-openai", "-p", "x"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("boom from python"), "{}", err(&o));
+    assert!(!s.launched());
+}
+
+#[test]
+fn openai_without_an_up_to_date_relay_points_to_init() {
+    let s = Sandbox::ready();
+    s.key("openai");
+    let o = s.run(&["-openai"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("cc-anymodel init -openai"), "{}", err(&o));
+
+    let s = with_relay();
+    s.write(&format!("{RELAY}/requirements.txt"), "older\n");
+    let o = s.run(&["-openai"]);
+    assert!(err(&o).contains("cc-anymodel init -openai"), "{}", err(&o));
+    assert!(!s.launched());
+}
+
+#[test]
+fn background_sessions_are_refused_with_the_relay_only() {
+    let s = with_relay();
+    for a in ["--bg", "--background"] {
+        let o = s.run(&["-openai", a, "x"]);
+        assert!(!o.status.success());
+        assert!(err(&o).contains(a), "{}", err(&o));
+        assert!(!s.launched());
+    }
+    s.ok(&["-zai", "--bg", "x"]);
+}
+
+#[test]
+fn the_relay_is_installed_from_pinned_hashes_only_when_asked() {
+    let s = with_relay();
+    let args =
+        String::from_utf8_lossy(&std::fs::read(s.path("rec/uv-args")).unwrap()).replace('\0', " ");
+    assert!(args.contains("--require-hashes"), "{args}");
+    let lock = std::fs::read_to_string(s.path(&format!("{RELAY}/requirements.txt"))).unwrap();
+    assert!(lock.contains("litellm==") && lock.contains("--hash=sha256:"));
+
+    // Without -openai nothing is installed and uv is not needed.
+    let s = Sandbox::ready();
+    s.ok(&["init"]);
+    assert!(!s.path(RELAY).exists());
+    let o = s.run(&["init", "-openai"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("uv"), "{}", err(&o));
+}
+
+#[test]
+fn a_failed_relay_install_is_not_taken_for_a_finished_one() {
+    let s = with_relay();
+    s.write(&format!("{RELAY}/requirements.txt"), "older\n");
+    let o = s
+        .cmd(&["init", "-openai"])
+        .env("FAKE_PYTHON", s.path("python"))
+        .env("FAKE_UV_FAILS", "1")
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(!s.run(&["-openai", "-p", "x"]).status.success());
+    assert!(!s.launched());
+}
+
+/// Runs the real `claude` through the real LiteLLM to a fake OpenAI, and
+/// returns its output and the requests that arrived.
+fn through_the_real_relay(fake_args: &[&str]) -> (Output, Vec<serde_json::Value>) {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let s = Sandbox::ready();
+    s.key("openai");
+    std::fs::create_dir_all(s.path(RELAY).parent().unwrap()).unwrap();
+    let real = home.join(".local/share/cc-anymodel/relay");
+    std::os::unix::fs::symlink(real, s.path(RELAY)).unwrap();
+    let log = s.path("rec/upstream");
+    let mut upstream = Command::new("python3")
+        .args([
+            "-I",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_openai.py"),
+        ])
+        .arg(&log)
+        .args(fake_args)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(upstream.stdout.take().unwrap()),
+        &mut port,
+    )
+    .unwrap();
+    s.write(
+        "home/.config/cc-anymodel/config.toml",
+        &format!(
+            "[providers.openai]\nbase_url = \"http://127.0.0.1:{}/v1\"\n",
+            port.trim()
+        ),
+    );
+    let o = s
+        .cmd(&[
+            "-openai",
+            "-p",
+            "go",
+            "--effort",
+            "low",
+            "--dangerously-skip-permissions",
+        ])
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .output()
+        .unwrap();
+    upstream.kill().unwrap();
+    upstream.wait().unwrap();
+    let calls = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    (o, calls)
+}
+
+// The next two need `claude`, `python3` and `cc-anymodel init -openai`:
+// `cargo test -- --ignored`
+
+#[test]
+#[ignore = "needs claude, python3 and the installed relay"]
+fn real_claude_runs_a_tool_through_the_real_relay() {
+    let (o, calls) = through_the_real_relay(&[]);
+    assert!(out(&o).contains("RELAY_OK"), "{}{}", out(&o), err(&o));
+    assert_eq!(calls.len(), 2);
+    for c in &calls {
+        assert_eq!(c["path"], "/v1/responses");
+        assert_eq!(c["authorization"], format!("Bearer {KEY}"));
+        assert_eq!(c["body"]["store"], false);
+        assert_eq!(c["body"]["reasoning"]["effort"], "low");
+        assert!(c["body"].get("user").is_none());
+    }
+    let second = calls[1]["body"]["input"].to_string();
+    assert!(
+        second.contains("ENC-REASONING"),
+        "reasoning is carried over"
+    );
+    // The tool searched its own environment for the key.
+    assert!(second.contains("KEYS=0 TOOL_RAN"), "{second}");
+}
+
+#[test]
+#[ignore = "needs claude, python3 and the installed relay"]
+fn used_up_credit_is_reported_without_retrying() {
+    let (o, calls) = through_the_real_relay(&["out-of-credit"]);
+    assert!(!o.status.success());
+    assert!(
+        out(&o).contains("used all of your credits"),
+        "{}{}",
+        out(&o),
+        err(&o)
+    );
+    assert_eq!(calls.len(), 1);
 }

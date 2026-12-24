@@ -1,6 +1,7 @@
 //! Builds the isolated environment and becomes `claude`.
 
 use crate::config::{Config, State, context_window, create_private_dir, home};
+use crate::relay;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -18,6 +19,7 @@ fn is_inherited(name: &str) -> bool {
             "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
             "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_CODE_ALWAYS_ENABLE_EFFORT",
         ]
         .contains(&name)
 }
@@ -83,6 +85,13 @@ fn set_provider(
         }
     };
     let p = cfg.provider(&name)?;
+    if p.relay
+        && let Some(a) = options
+            .iter()
+            .find(|a| ["--bg", "--background"].contains(a))
+    {
+        bail!("{a} は -openai では使えません。会話より先に中継が止まるためです");
+    }
     let key = p.read_key()?;
     let model = given.map(str::to_owned).or(last_model);
 
@@ -101,9 +110,7 @@ fn set_provider(
             Some(_) => opus,
         },
     };
-    cmd.env("ANTHROPIC_BASE_URL", &p.base_url)
-        .env("ANTHROPIC_AUTH_TOKEN", key)
-        .env("ANTHROPIC_API_KEY", "")
+    cmd.env("ANTHROPIC_API_KEY", "")
         .env("ANTHROPIC_DEFAULT_OPUS_MODEL", opus)
         .env("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet)
         .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", haiku)
@@ -117,6 +124,21 @@ fn set_provider(
     }
 
     create_private_dir(&cfg.config_dir)?;
+    let (base_url, token) = if p.relay {
+        // The relay is on this machine; a proxy could not reach it.
+        for name in ["NO_PROXY", "no_proxy"] {
+            let hosts = std::env::var(name).unwrap_or_default();
+            let hosts = [hosts.as_str(), "127.0.0.1"];
+            cmd.env(name, hosts.join(",").trim_start_matches(','));
+        }
+        cmd.env("CLAUDE_CODE_ALWAYS_ENABLE_EFFORT", "1");
+        let relay = relay::start(&p.base_url, &key)?;
+        (relay.base_url, relay.token)
+    } else {
+        (p.base_url.clone(), key)
+    };
+    cmd.env("ANTHROPIC_BASE_URL", base_url)
+        .env("ANTHROPIC_AUTH_TOKEN", token);
     if (flag.is_some() || given.is_some()) && !is_print(options) {
         let state = State {
             provider: name,
@@ -166,7 +188,8 @@ fn is_print(options: &[&str]) -> bool {
 fn check_settings(cwd: &Path) -> Result<()> {
     let depth = cwd
         .ancestors()
-        .position(|d| d.join(".git").exists())
+        // As git has it: a file in worktrees, and an empty directory is nothing.
+        .position(|d| d.join(".git").is_file() || d.join(".git/HEAD").exists())
         .unwrap_or(0);
     for dir in cwd.ancestors().take(depth + 1) {
         for name in ["settings.json", "settings.local.json"] {

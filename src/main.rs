@@ -4,6 +4,7 @@
 
 mod config;
 mod launch;
+mod relay;
 mod setup;
 
 use anyhow::{Result, bail};
@@ -16,8 +17,9 @@ const HELP: &str = "\
 cc-anymodel — Claude Code を別の提供元のモデルで動かす非公式 CLI
 
 使い方:
-  cc-anymodel [--config <PATH>] [-zai | -openrouter | -refuseless] [claude の引数...]
+  cc-anymodel [--config <PATH>] [-zai | -openrouter | -refuseless | -openai] [claude の引数...]
   cc-anymodel init           設定の場所を作り、API キーの置き場所を案内する
+  cc-anymodel init -openai   加えて、-openai に必要な中継（LiteLLM）を入れる。uv が必要
   cc-anymodel status         提供元、既定モデル、キーの有無、claude の場所と版を表示する
   cc-anymodel version | -V   cc-anymodel の版を表示する
   cc-anymodel help           この説明を表示する
@@ -25,7 +27,7 @@ cc-anymodel — Claude Code を別の提供元のモデルで動かす非公式 
 
 提供元を省くと、前回と同じ提供元とモデルを使います（-p の実行は前回の内容を変えません）。
 --help と --version は claude に渡ります。
--openai、handoff、update、uninstall はまだ使えません。";
+handoff、update、uninstall はまだ使えません。";
 
 fn main() -> ExitCode {
     // Rust ignores SIGPIPE, which makes `println!` panic when piped into `head`.
@@ -53,6 +55,10 @@ fn run(mut args: Vec<OsString>) -> Result<()> {
     let load = || Config::load(config.as_deref());
     let first = args.first().and_then(|a| a.to_str()).map(str::to_owned);
     match first.as_deref() {
+        Some("init") if args.len() == 2 && args[1] == "-openai" => {
+            setup::init(&load()?)?;
+            relay::install()
+        }
         Some(c @ ("init" | "status" | "version" | "-V" | "help")) => {
             if args.len() > 1 {
                 bail!(
@@ -72,10 +78,10 @@ fn run(mut args: Vec<OsString>) -> Result<()> {
                 }
             }
         }
-        Some(c @ ("handoff" | "update" | "uninstall" | "-openai")) => {
+        Some(c @ ("handoff" | "update" | "uninstall")) => {
             bail!("{c} はまだ使えません")
         }
-        Some(flag @ ("-zai" | "-openrouter" | "-refuseless")) => {
+        Some(flag @ ("-zai" | "-openrouter" | "-refuseless" | "-openai")) => {
             args.remove(0);
             // `update` is ours; behind a provider flag it must not update claude.
             if args.first().is_some_and(|a| a == "update") {

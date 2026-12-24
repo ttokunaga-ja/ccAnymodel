@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。実際の提供元との通信は未検証。中継、`handoff`、配布は未実装
+- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。第2段階（`-openai` と中継）も実装済みで、macOS と Linux（WSL）で偽の OpenAI を相手に試験した。実際の提供元との通信（受入条件 7・10）は未検証。`handoff`、配布は未実装
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -58,7 +58,7 @@ cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [clau
 
 | コマンド | 動作 | codexSwitch との違い |
 |---|---|---|
-| `init` | 設定を作り、API キーの置き場所を案内する。何度実行しても安全 | `-openai` を使う場合だけ中継も入れる |
+| `init` | 設定を作り、API キーの置き場所を案内する。何度実行しても安全 | `init -openai` のときだけ中継も入れる |
 | `status` | 提供元、既定モデル、キーの有無、`claude` の場所と版を表示する | 起動中かどうかは表示しない（複数同時に使えるため） |
 | `handoff <会話名/ID> [-提供元]` | 本体の会話をコピーし、別の提供元で続ける。確認を求める | 起動するのはアプリではなく端末上の Claude Code |
 | `version` | 今の版と、最新かどうかを表示する | 同じ |
@@ -110,7 +110,7 @@ cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [clau
 | `-openai` | **中継**（Messages → Responses に変換） | OpenAI API | [LiteLLM](https://docs.litellm.ai/docs/anthropic_unified/messages_to_responses_mapping) |
 
 - P-1 提供元の違いは「接続先・認証・直結か中継か・モデル一覧」のデータで表し、提供元ごとの分岐を増やさない
-- P-2 変換は自作せず LiteLLM に任せる。版を固定し、専用の環境に入れる
+- P-2 変換は自作せず LiteLLM に任せる。版を固定し、専用の環境に入れる。依存関係はすべてハッシュで固定し、導入には `uv` を使う
 - P-3 `-openai` を使わない人には、LiteLLM も Python も求めない
 - P-4 Gemini は、`-openai` の受入試験に通ってから追加する
 
@@ -121,6 +121,7 @@ cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [clau
 - S-3 直結の提供元では、キーが Claude Code の環境に入る。この違いを README に書く
 - S-4 キーは `~/.config/cc-anymodel/<提供元>.key`（0600）に置く。`key_file` で codexSwitch のキーファイルも指定できる
 - S-5 キーをログ、`status`、エラーに表示しない
+- S-6 OpenAI には応答を保存しない指定（`store: false`）で送り、Claude Code の端末識別子は送らない
 
 ## 6. インストールとアンインストール
 
@@ -166,15 +167,17 @@ cc-anymodel uninstall
 - 子の履歴と設定は別のフォルダに入り、本体の共通指示は送信内容に含まれない
 - `--model sonnet` が、指定した別のモデル名に読み替えられる
 - `--dangerously-skip-permissions`、`-p`、`mcp list` が動く
+- `-openai`（本物の LiteLLM 1.115.0 と偽の OpenAI）: ツール呼び出しの往復、思考の引き継ぎ、`--effort`、残高切れの表示。`claude` を強制終了しても中継は残らない。中継の起動は 3〜4 秒（初回は約 10 秒）
+- `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、`-openai` では拒否する
+- `claude` は作業フォルダ直下の `.claude/settings*.json` だけを読む（`-p` で確認）。`--worktree` はリポジトリ直下の設定を持ち込みうるため、I-5 の確認は最上位まで行う
 - `-zai` のような指定は `claude` には存在しない
 
 **未検証**
 
-- 実際の提供元との通信すべて。LiteLLM 経由のツール呼び出しを含む
-- `--bg` の会話は `claude` の終了後も続くため、中継が先に止まる可能性がある。確かめるまで `-openai` では非対応とする
+- 実際の提供元との通信すべて
+- `-openai` での WebSearch、画像、並列ツール、サブエージェント、`--resume`
 - `handoff`: 会話ファイルは公開仕様ではなく、別の提供元が過去の思考の署名を受け付けるかも不明
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` が中継のモデルに効くこと
-- 中継の起動にかかる時間
 
 ## 10. 決定事項と未決事項
 

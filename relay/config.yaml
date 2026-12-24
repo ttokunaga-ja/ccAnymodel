@@ -1,0 +1,15 @@
+model_list:
+  - model_name: "*"
+    litellm_params:
+      model: "openai/*"
+      api_key: os.environ/CC_ANYMODEL_KEY
+      api_base: os.environ/CC_ANYMODEL_UPSTREAM
+      store: false
+      max_retries: 0
+      additional_drop_params: ["user"]
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+litellm_settings:
+  drop_params: true
+router_settings:
+  num_retries: 0 # Claude Code retries by itself

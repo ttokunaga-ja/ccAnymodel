@@ -15,7 +15,10 @@ pub struct Provider {
     pub small_model: String,
     pub key_file: PathBuf,
     /// Anthropic-compatible endpoint; Claude Code appends `/v1/messages`.
+    /// With a relay, the OpenAI-compatible one the relay sends to.
     pub base_url: String,
+    /// Whether requests go through the relay.
+    pub relay: bool,
 }
 
 pub struct Config {
@@ -25,31 +28,43 @@ pub struct Config {
     pub providers: Vec<Provider>,
 }
 
-/// name, model, haiku model, base URL
-const PROVIDERS: [(&str, &str, &str, &str); 3] = [
+/// name, model, haiku model, base URL, relay
+const PROVIDERS: [(&str, &str, &str, &str, bool); 4] = [
     (
         "zai",
         "glm-5.4[1m]",
         "glm-5.3-flash[1m]",
         "https://api.z.ai/api/anthropic",
+        false,
     ),
     (
         "openrouter",
         "nex-agi/nex-n2.5-pro:free",
         "nex-agi/nex-n2.5-pro:free",
         "https://openrouter.ai/api",
+        false,
     ),
     (
         "refuseless",
         "glm-5.3-abliterated",
         "glm-5.3-abliterated",
         "https://api.refuseless.com",
+        false,
+    ),
+    (
+        "openai",
+        "gpt-6.2-sol",
+        "gpt-6-luna",
+        "https://api.openai.com/v1",
+        true,
     ),
 ];
 
-/// Context windows from codexSwitch's catalogs. It bundles none for Z.ai.
+/// Context windows from codex-anymodel's catalogs. It bundles none for Z.ai.
 pub fn context_window(model: &str) -> Option<u32> {
     match model {
+        // They take 1,050,000, but a request above this costs twice as much.
+        m if m.starts_with("gpt-6") => Some(272_000),
         "nex-agi/nex-n2.5-pro:free" | "inclusionai/ling-3.0-flash-vl:free" => Some(262_144),
         "nvidia/nemotron-3-ultra-550b-a55b:free" => Some(1_000_000),
         "glm-5.3-abliterated"
@@ -116,18 +131,19 @@ impl Config {
 
         let mut providers: Vec<Provider> = PROVIDERS
             .iter()
-            .map(|&(name, model, small_model, base_url)| Provider {
+            .map(|&(name, model, small_model, base_url, relay)| Provider {
                 name,
                 model: model.to_owned(),
                 small_model: small_model.to_owned(),
                 key_file: own_dir().join(format!("{name}.key")),
                 base_url: base_url.to_owned(),
+                relay,
             })
             .collect();
         for (name, f) in file.providers {
             let Some(p) = providers.iter_mut().find(|p| p.name == name) else {
                 bail!(
-                    "設定ファイル {} の [providers.{name}] は使えません。書けるのは zai、openrouter、refuseless です",
+                    "設定ファイル {} の [providers.{name}] は使えません。書けるのは zai、openrouter、refuseless、openai です",
                     path.display()
                 );
             };

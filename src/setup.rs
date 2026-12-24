@@ -4,6 +4,7 @@ use crate::config::{
     Config, State, create_private_dir, create_private_file, is_valid_key, own_dir, write_context,
 };
 use crate::launch::isolated;
+use crate::relay;
 use anyhow::Result;
 use std::io::IsTerminal;
 
@@ -63,6 +64,14 @@ pub fn status(cfg: &Config) -> Result<()> {
         let key = if p.key_file.is_file() { "✓" } else { "✗" };
         println!("  -{:<11} キー {key}  {models}", p.name);
     }
+    println!(
+        "中継        : {}",
+        if relay::is_installed() {
+            "あり"
+        } else {
+            "なし（-openai を使うには cc-anymodel init -openai）"
+        }
+    );
     match cfg.find_claude() {
         Ok(claude) => {
             let version = isolated(cfg, &claude)
