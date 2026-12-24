@@ -1,16 +1,18 @@
-//! Builds the isolated environment and becomes `claude`.
+//! Builds the isolated environment and hands over to `claude`.
 
 use crate::config::{Config, State, create_private_dir, home};
-use crate::relay;
+use crate::{os, relay};
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
 /// Inherited variables that choose an endpoint, credential or model.
 fn is_inherited(name: &str) -> bool {
+    // Windows does not tell upper case from lower case here.
+    let upper = name.to_ascii_uppercase();
+    let name = if cfg!(windows) { &upper } else { name };
     ["ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_"]
         .iter()
         .any(|p| name.starts_with(p))
@@ -63,8 +65,8 @@ pub fn run(cfg: &Config, flag: Option<&str>, args: &[OsString]) -> Result<()> {
     {
         set_provider(&mut cmd, cfg, flag, &options)?;
     }
-    let error = cmd.exec();
-    Err(error).with_context(|| format!("claude を起動できません: {}", claude.display()))
+    Err(os::hand_over(&mut cmd))
+        .with_context(|| format!("claude を起動できません: {}", claude.display()))
 }
 
 fn set_provider(

@@ -2,15 +2,17 @@
 //! Claude Code itself is never touched.
 
 use crate::config::write_context;
+use crate::os;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 const REPO: &str = "https://github.com/ttokunaga-ja/ccAnymodel";
 const ASSET: &str = if cfg!(target_os = "macos") {
     "cc-anymodel-macos"
+} else if cfg!(windows) {
+    "cc-anymodel-windows-x64.exe"
 } else {
     "cc-anymodel-linux-x64"
 };
@@ -51,12 +53,14 @@ pub fn run() -> Result<()> {
     }
 
     let exe = std::env::current_exe()?.canonicalize()?;
-    let new = exe.with_file_name(format!(".cc-anymodel.{}.new", std::process::id()));
+    let new = exe.with_file_name(format!(
+        ".cc-anymodel.{}.new{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
     let replaced = install(&new, &bytes, &new_version)
-        .and_then(|()| std::fs::rename(&new, &exe).map_err(|e| write_context(&exe, e)));
-    if replaced.is_err() {
-        let _ = std::fs::remove_file(&new);
-    }
+        .and_then(|()| self_replace::self_replace(&new).map_err(|e| write_context(&exe, e)));
+    let _ = std::fs::remove_file(&new);
     replaced?;
     println!("更新しました: {}", exe.display());
     Ok(())
@@ -66,11 +70,15 @@ pub fn run() -> Result<()> {
 /// the release claims, or every update would install it again.
 fn install(new: &Path, bytes: &[u8], version: &str) -> Result<()> {
     std::fs::write(new, bytes).map_err(|e| write_context(new, e))?;
-    std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))?;
+    os::make_executable(new)?;
     let out = Command::new(new)
         .arg("-V")
         .output()
-        .context("新しい版を実行できません。今の版はそのままです")?;
+        .context(if cfg!(windows) {
+            "新しい版を実行できません。スマート アプリ コントロールに止められた可能性があります。今の版はそのままです"
+        } else {
+            "新しい版を実行できません。今の版はそのままです"
+        })?;
     let shown = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || shown.trim() != format!("cc-anymodel {version}") {
         bail!("新しい版の確認に失敗しました。今の版はそのままです");
@@ -83,7 +91,7 @@ fn install(new: &Path, bytes: &[u8], version: &str) -> Result<()> {
 fn latest() -> Result<Version> {
     let to = curl(&[
         "-o",
-        "/dev/null",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
         "-w",
         "%{redirect_url}",
         &format!("{REPO}/releases/latest"),

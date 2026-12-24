@@ -1,11 +1,11 @@
 //! Paths, providers, keys and the last-used state. Providers and models are
 //! data in the config file; the code knows none of them.
 
+use crate::os;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -90,16 +90,17 @@ struct FileConfig {
 }
 
 pub fn home() -> PathBuf {
-    dirs::home_dir().expect("home directory is not available")
+    std::env::home_dir().expect("home directory is not available")
 }
 
 /// cc-anymodel's own directory: config, keys and state.
 pub fn own_dir() -> PathBuf {
-    home().join(".config/cc-anymodel")
+    home().join(".config").join("cc-anymodel")
 }
 
 fn expand(p: &str) -> PathBuf {
-    match p.strip_prefix("~/") {
+    let rest = p.strip_prefix("~/");
+    match rest.or_else(|| p.strip_prefix("~\\").filter(|_| cfg!(windows))) {
         Some(rest) => home().join(rest),
         None if p == "~" => home(),
         None => PathBuf::from(p),
@@ -183,12 +184,8 @@ impl Config {
 
     /// `claude_bin`, or the first executable `claude` on PATH.
     pub fn find_claude(&self) -> Result<PathBuf> {
-        let executable = |p: &Path| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        };
         if let Some(bin) = &self.claude_bin {
-            if !executable(bin) {
+            if !os::is_executable(bin) {
                 bail!("claude_bin が実行できません: {}", bin.display());
             }
             return Ok(bin.clone());
@@ -196,11 +193,14 @@ impl Config {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
             .filter(|d| !d.as_os_str().is_empty())
-            .map(|d| d.join("claude"))
-            .find(|p| executable(p))
-            .context(
-                "claude が見つかりません。Claude Code を入れるか（https://code.claude.com/docs/en/setup）、設定の claude_bin で指定してください",
-            )
+            .map(|d| d.join(format!("claude{}", std::env::consts::EXE_SUFFIX)))
+            .find(|p| os::is_executable(p))
+            .context(if cfg!(windows) {
+                // Through a .cmd, arguments and the end of claude are cmd.exe's.
+                "claude.exe が見つかりません。Claude Code を npm 以外の方法で入れるか（https://code.claude.com/docs/en/setup）、設定の claude_bin で指定してください"
+            } else {
+                "claude が見つかりません。Claude Code を入れるか（https://code.claude.com/docs/en/setup）、設定の claude_bin で指定してください"
+            })
     }
 }
 
@@ -263,19 +263,17 @@ pub fn write_context(path: &Path, e: std::io::Error) -> anyhow::Error {
 }
 
 pub fn create_private_dir(dir: &Path) -> Result<()> {
-    std::fs::DirBuilder::new()
+    os::private_dir()
         .recursive(true)
-        .mode(0o700)
         .create(dir)
         .map_err(|e| write_context(dir, e))
 }
 
-/// Creates a new 0600 file; fails if it exists.
+/// Creates a new file for this user alone; fails if it exists.
 pub fn create_private_file(path: &Path, text: &str) -> std::io::Result<()> {
-    std::fs::OpenOptions::new()
+    os::private_file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(path)?
         .write_all(text.as_bytes())
 }
@@ -313,8 +311,7 @@ impl Provider {
                 path.display()
             )
         })?;
-        let mode = path.metadata()?.permissions().mode();
-        if mode & 0o077 != 0 {
+        if os::others_can_read(path) {
             eprintln!(
                 "cc-anymodel: 警告: キーを他の利用者が読めます。chmod 600 {}",
                 path.display()

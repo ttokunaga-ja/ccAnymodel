@@ -1,7 +1,8 @@
 name: release
 
 # Pushing a version tag (vX.Y.Z) builds the binaries and publishes them as a
-# GitHub release, which is what install.sh and `cc-anymodel update` download.
+# GitHub release, which is what install.sh, install.ps1 and
+# `cc-anymodel update` download.
 on:
   push:
     tags: ['v*']
@@ -13,13 +14,16 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-unknown-linux-musl' }}
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || runner.os == 'Linux' && 'x86_64-unknown-linux-musl' || '' }}
       - name: The tag matches the version
         run: test "${GITHUB_REF_NAME#v}" = "$(cargo pkgid | sed 's/.*[#@]//')"
       - run: cargo test --locked
@@ -41,6 +45,15 @@ jobs:
           mkdir dist
           cp target/x86_64-unknown-linux-musl/release/cc-anymodel dist/cc-anymodel-linux-x64
           dist/cc-anymodel-linux-x64 -V
+      - name: Build (Windows, without the Visual C++ runtime)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked
+          mkdir dist
+          cp target/release/cc-anymodel.exe dist/cc-anymodel-windows-x64.exe
+          dist/cc-anymodel-windows-x64.exe -V
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: dist-${{ runner.os }}

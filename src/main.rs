@@ -5,6 +5,7 @@
 mod config;
 mod handoff;
 mod launch;
+mod os;
 mod relay;
 mod setup;
 mod update;
@@ -39,6 +40,7 @@ cc-anymodel — Claude Code を別の提供元のモデルで動かす非公式 
 
 fn main() -> ExitCode {
     // Rust ignores SIGPIPE, which makes `println!` panic when piped into `head`.
+    #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }

@@ -55,7 +55,14 @@ pub fn init(explicit: Option<&Path>, names: &[&str]) -> Result<()> {
             ask_key(p)?;
         }
     }
-    println!("API キー（使うものだけ、ファイルに 1 行で置いて chmod 600）:");
+    println!(
+        "API キー（使うものだけ、ファイルに 1 行で置{}）:",
+        if cfg!(windows) {
+            "く"
+        } else {
+            "いて chmod 600"
+        }
+    );
     for p in &cfg.providers {
         println!(
             "  -{:<11} {} {}",
@@ -178,7 +185,7 @@ pub fn uninstall(cfg: &Config) -> Result<()> {
         // Ours too, once nothing else is in it.
         let _ = relay.parent().map(std::fs::remove_dir);
     }
-    std::fs::remove_file(&exe).with_context(|| format!("削除できません: {}", exe.display()))?;
+    self_replace::self_delete().with_context(|| format!("削除できません: {}", exe.display()))?;
     println!("削除しました");
     Ok(())
 }

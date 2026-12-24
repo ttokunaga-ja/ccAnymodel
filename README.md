@@ -26,7 +26,7 @@ cc-anymodel update                   最新のリリースに更新（Claude Cod
 cc-anymodel uninstall                cc-anymodel と中継を削除
 ```
 
-macOS、Linux、Windows の WSL で同じコマンドです。Windows だけで動く版はありません（[下記](#windows-での使い方)）。
+macOS、Linux、Windows で同じコマンドです。Windows では、PowerShell からも WSL の中でも使えます（[下記](#windows-での使い方)）。
 
 `claude` を `cc-anymodel` に置き換えると、残りの引数はそのまま `claude` に渡ります。本体の Claude Code（Claude のサブスク）には一切手を加えず、並べて使えます。
 
@@ -45,8 +45,8 @@ Claude Code は Anthropic の形式しか話さないため、OpenAI や Gemini 
 
 ## 必要なもの
 
-- macOS、または Linux（x86_64、WSL を含む）
-- インストール済みの [Claude Code](https://code.claude.com/docs/en/setup)
+- macOS、Linux（x86_64、WSL を含む）、または Windows（x86_64）
+- インストール済みの [Claude Code](https://code.claude.com/docs/en/setup)。Windows では npm 版ではなく `irm https://claude.ai/install.ps1 | iex` で入るもの
 - 使う提供元の API キー。OpenAI は [API キー](https://platform.openai.com/api-keys)（ChatGPT のサブスクのログインでは使えません）、Gemini は [Google AI Studio](https://aistudio.google.com/apikey) のキー
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)（中継の導入に使う。直結の提供元だけなら不要）
 
@@ -56,13 +56,21 @@ Claude Code は Anthropic の形式しか話さないため、OpenAI や Gemini 
 
 ### 1. インストールする
 
-[Releases](https://github.com/ttokunaga-ja/ccAnymodel/releases) のビルド済みのファイルを入れます。Rust は要りません。Windows では、WSL のターミナルで実行します。
+[Releases](https://github.com/ttokunaga-ja/ccAnymodel/releases) のビルド済みのファイルを入れます。Rust は要りません。
+
+macOS、Linux、WSL:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/install.sh | sh
 ```
 
-`~/.local/bin/cc-anymodel` に入ります（場所は `BIN_DIR` で変えられます）。PATH に入っていなければ、足し方を表示します。
+Windows（PowerShell）:
+
+```powershell
+irm https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/install.ps1 | iex
+```
+
+`~/.local/bin` に入ります。PATH に入っていなければ、macOS と Linux では足し方を表示し、Windows では追加します。macOS と Linux では、場所を `BIN_DIR` で変えられます。
 
 ダウンロードしたファイルは Releases の `SHA256SUMS` と照合してから置きます。ソースからビルドする場合は `cargo build --release --locked` です。
 
@@ -86,6 +94,12 @@ cc-anymodel init
 
 ```sh
 (umask 077; printf %s '<キー>' > ~/.config/cc-anymodel/openai.key)
+```
+
+Windows（PowerShell）:
+
+```powershell
+Set-Content ~\.config\cc-anymodel\openai.key '<キー>'
 ```
 
 ### 4. 起動する
@@ -125,14 +139,14 @@ key_file = "~/keys/my-server.key"       # 省略すると ~/.config/cc-anymodel/
 `claude` の場所なども同じファイルの先頭で変えられます。
 
 ```toml
-claude_bin = "/path/to/claude"   # 既定は PATH の claude
+claude_bin = "/path/to/claude"   # 既定は PATH の claude。Windows のパスは 'C:\...' のように ' で囲む
 config_dir = "~/.cc-anymodel"    # 起動する Claude Code の設定と会話の場所
 ```
 
 ### 中継（LiteLLM）
 
 - 起動するたびに始まり、`claude` が終わると（強制終了でも）止まります。起動は数秒遅くなります
-- `~/.local/share/cc-anymodel/relay` に、版とハッシュを固定して入れます。この版と合わなくなったら、`init` の再実行を案内します
+- `~/.local/share/cc-anymodel/relay`（Windows では `%LOCALAPPDATA%\cc-anymodel\relay`）に、版とハッシュを固定して入れます。この版と合わなくなったら、`init` の再実行を案内します
 - `127.0.0.1` だけで待ち受け、起動ごとに変わるトークンを要求します
 - OpenAI の残高を使い切ったときは、再試行せずにその旨を表示して終わります
 - 中継を使う提供元では `--bg` を使えません。中継が先に止まるためです
@@ -251,22 +265,25 @@ cc-anymodel uninstall
 | --- | --- |
 | macOS | 動作確認済み |
 | Linux（x86_64） | WSL の Ubuntu で動作確認済み |
-| Windows | WSL の中で使う。Windows だけで動く版はない（下記） |
+| Windows（x86_64） | Windows 11 で動作確認済み。スマート アプリ コントロールがオンなら WSL の中で使う（下記） |
 
 動作確認した環境:
 
 - macOS / Claude Code 2.1.358 / 本物の OpenAI（`gpt-6.2-sol`）と Gemini（`gemini-4-carbon`）
+- Windows 11 / 本物の Claude Code と、偽の OpenAI
 - Windows 11 の WSL（Ubuntu 24.04）/ 本物の Claude Code と、偽の OpenAI
 
 ### Windows での使い方
 
-cc-anymodel は、起動した自分自身を `claude` に置き換えて、引数・入出力・終了コードをそのまま保ちます。Windows にはこの仕組みがないため、WSL の中で使います。
+- `~` は `%USERPROFILE%`（`C:\Users\<名前>`）です。設定、API キー、会話の場所は macOS と同じ並びです
+- `claude` の実行中は `cc-anymodel.exe` も残り、`claude` と一緒に終わります。終了コードはそのまま返ります
+- npm で入れた `claude.cmd` は使えません。間に `cmd.exe` が入り、引数や終了のしかたが変わるためです
 
-- Claude Code、uv、cc-anymodel は、WSL の中に入れます
-- 設定、API キー、会話も WSL の中に置かれます
-- `handoff` で探すのは、WSL の中の Claude Code の会話だけです
+**スマート アプリ コントロールがオンの場合**は、Windows では動きません。署名のない `cc-anymodel.exe` と、中継の Python が止められるためです。インストーラーはオンなら何も入れずに止まります。WSL の中のプログラムは止められないので、WSL で使ってください。
+
+- Claude Code、uv、cc-anymodel を WSL の中に入れます（macOS、Linux と同じ手順）
+- 設定、API キー、会話も WSL の中に置かれ、Windows 側とは別になります。`handoff` で探すのも、WSL の中の会話だけです
 - Windows のフォルダは `/mnt/c/...` で開けます
-- スマート アプリ コントロールは、WSL の中のプログラムには影響しません
 
 ## 開発とリリースのしかた（開発者向け）
 
@@ -284,7 +301,7 @@ uv pip compile --universal --python-version 3.13 --generate-hashes --no-annotate
 2. main に push し、CI が通ることを確かめる
 3. `git tag v<版> && git push origin v<版>`
 
-タグを push すると、GitHub Actions（`release.yml`）が macOS 用と Linux 用をビルドし、`SHA256SUMS` と一緒に Release として公開します。
+タグを push すると、GitHub Actions（`release.yml`）が macOS 用、Linux 用、Windows 用をビルドし、`SHA256SUMS` と一緒に Release として公開します。
 
 ## ライセンス
 

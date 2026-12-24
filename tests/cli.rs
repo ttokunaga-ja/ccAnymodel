@@ -1,41 +1,19 @@
-//! End-to-end tests: a fake `claude` on PATH and a temporary HOME.
+//! End-to-end tests: a fake `claude` (examples/fake.rs) on PATH and a temporary HOME.
 //! Nothing here touches the network, the real `claude` or real keys.
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const KEY: &str = "sk-test-SECRET-0123456789";
 
-/// Records argv and env into $FAKE_REC, then behaves as $FAKE_MODE asks.
-const FAKE: &str = r#"#!/bin/sh
-if [ "$1" = "--version" ] && [ -z "$FAKE_MODE" ]; then
-  env -0 > "$FAKE_REC/version-env"
-  echo "9.9.9 (fake)"
-  exit 0
-fi
-: > "$FAKE_REC/args"
-for a in "$@"; do printf '%s\0' "$a" >> "$FAKE_REC/args"; done
-env -0 > "$FAKE_REC/env"
-case "$FAKE_MODE" in
-  cat) cat; echo to-stderr >&2; exit 42 ;;
-  pid) echo $$ ;;
-  term) kill -TERM $$ ;;
-  barrier)
-    : > "$FAKE_BARRIER/$FAKE_NAME"
-    i=0
-    while [ ! -e "$FAKE_BARRIER/a" ] || [ ! -e "$FAKE_BARRIER/b" ]; do
-      i=$((i+1)); [ $i -gt 200 ] && exit 9
-      sleep 0.05
-    done ;;
-esac
-"#;
+/// A program's file name.
+fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
 
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -49,7 +27,7 @@ impl Sandbox {
             std::fs::create_dir_all(s.path(d)).unwrap();
         }
         s.write("work/.git/HEAD", "ref: refs/heads/main\n");
-        s.executable("bin/claude", FAKE.as_bytes());
+        s.fake("claude");
         s
     }
 
@@ -73,8 +51,27 @@ impl Sandbox {
         std::fs::write(p, text).unwrap();
     }
 
+    /// Puts examples/fake.rs into bin/ under this name.
+    fn fake(&self, name: &str) {
+        let fake = Path::new(env!("CARGO_BIN_EXE_cc-anymodel"))
+            .with_file_name("examples")
+            .join(exe("fake"));
+        let to = self.path("bin").join(exe(name));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(fake, to).unwrap();
+        #[cfg(windows)]
+        std::fs::copy(fake, to).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn executable(&self, rel: &str, content: &[u8]) {
+        std::fs::create_dir_all(self.path(rel).parent().unwrap()).unwrap();
+        std::fs::write(self.path(rel), content).unwrap();
+    }
+
     /// Written by a child process: if a test thread held the file open for
     /// writing while another one forks, Linux would refuse to run it (ETXTBSY).
+    #[cfg(unix)]
     fn executable(&self, rel: &str, content: &[u8]) {
         let p = self.path(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -88,8 +85,25 @@ impl Sandbox {
         assert!(child.wait().unwrap().success());
     }
 
+    /// Windows has no such permissions.
     fn chmod(&self, rel: &str, mode: u32) {
-        std::fs::set_permissions(self.path(rel), std::fs::Permissions::from_mode(mode)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(self.path(rel), mode).unwrap();
+        }
+        let _ = (rel, mode);
+    }
+
+    fn assert_mode(&self, rel: &str, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let is = std::fs::metadata(self.path(rel)).unwrap().permissions();
+            assert_eq!(is.mode() & 0o777, mode, "{rel}");
+        }
+        let _ = (rel, mode);
     }
 
     fn key(&self, provider: &str) {
@@ -99,17 +113,33 @@ impl Sandbox {
     }
 
     fn cmd<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_cc-anymodel"));
+        let mut c = self.command(env!("CARGO_BIN_EXE_cc-anymodel"));
         c.args(args)
-            .env_clear()
-            .env("HOME", self.path("home"))
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.path("bin").display()),
-            )
-            .env("FAKE_REC", self.path("rec"))
             .current_dir(self.path("work"))
             .stdin(Stdio::null());
+        c
+    }
+
+    /// Any program, in the sandbox's environment alone.
+    fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut c = Command::new(program);
+        c.env_clear()
+            .env("HOME", self.path("home"))
+            .env("FAKE_REC", self.path("rec"))
+            .env("FAKE_RELEASE", self.path("release"));
+        let mut path = vec![self.path("bin")];
+        if cfg!(windows) {
+            let system = std::env::var_os("SystemRoot").unwrap();
+            path.push(Path::new(&system).join("System32"));
+            c.env("USERPROFILE", self.path("home"))
+                .env("LOCALAPPDATA", self.path("home/AppData/Local"))
+                .env("TEMP", self.path("rec"))
+                .env("TMP", self.path("rec"))
+                .env("SystemRoot", system);
+        } else {
+            path.extend(["/usr/bin", "/bin"].map(PathBuf::from));
+        }
+        c.env("PATH", std::env::join_paths(path).unwrap());
         c
     }
 
@@ -128,15 +158,21 @@ impl Sandbox {
     }
 
     fn forget(&self) {
-        let _ = std::fs::remove_file(self.path("rec/args"));
-        let _ = std::fs::remove_file(self.path("rec/env"));
+        for file in ["args", "env", "pid"] {
+            let _ = std::fs::remove_file(self.path("rec").join(file));
+        }
+    }
+
+    fn recorded(&self, file: &str) -> String {
+        std::fs::read_to_string(self.path("rec").join(file)).unwrap()
     }
 
     fn args(&self) -> Vec<OsString> {
         let b = std::fs::read(self.path("rec/args")).expect("claude was not started");
         let mut v: Vec<_> = b
             .split(|c| *c == 0)
-            .map(|a| OsString::from_vec(a.to_vec()))
+            // Recorded by `as_encoded_bytes`, and split at NULs only.
+            .map(|a| unsafe { OsString::from_encoded_bytes_unchecked(a.to_vec()) })
             .collect();
         v.pop();
         v
@@ -207,7 +243,14 @@ fn arguments_reach_claude_byte_for_byte() {
         "--",
         "-zai",
     ]);
-    rest.push(OsStr::from_bytes(b"\xff\xfe raw").to_owned());
+    #[cfg(unix)]
+    rest.push(std::os::unix::ffi::OsStringExt::from_vec(
+        b"\xff\xfe raw".to_vec(),
+    ));
+    #[cfg(windows)]
+    rest.push(std::os::windows::ffi::OsStringExt::from_wide(&[
+        0xd800, 0x20, 0x5c, 0x22, 0x5c,
+    ]));
     let mut args = os(&["-zai"]);
     args.extend(rest.clone());
     s.ok(&args);
@@ -290,7 +333,7 @@ fn help_and_version_of_claude_need_no_provider_or_key() {
         assert_eq!(s.args(), os(&[flag]));
         let env = s.env();
         assert!(!env.keys().any(|k| k.starts_with("ANTHROPIC_")));
-        assert!(env["CLAUDE_CONFIG_DIR"].ends_with("home/.cc-anymodel"));
+        assert!(Path::new(&env["CLAUDE_CONFIG_DIR"]).ends_with("home/.cc-anymodel"));
     }
 }
 
@@ -306,8 +349,8 @@ fn provider_environment() {
     assert_eq!(env["ANTHROPIC_API_KEY"], "");
     assert_eq!(env["DISABLE_AUTOUPDATER"], "1");
     assert_eq!(
-        env["CLAUDE_CONFIG_DIR"],
-        s.path("home/.cc-anymodel").display().to_string()
+        Path::new(&env["CLAUDE_CONFIG_DIR"]),
+        s.path("home/.cc-anymodel")
     );
     assert_eq!(env["ANTHROPIC_MODEL"], "glm-5.4[1m]");
     let (big, small) = ("glm-5.4[1m]", "glm-5.3-flash[1m]");
@@ -421,11 +464,7 @@ fn without_a_flag_the_last_provider_and_model_are_used() {
     assert_eq!(env["ANTHROPIC_MODEL"], "minimax-m3.1-flash");
     assert_eq!(tiers(&env), ["minimax-m3.1-flash"; 5]);
     assert_eq!(s.args(), os(&["hello"]));
-    let mode = std::fs::metadata(s.path("home/.config/cc-anymodel/state.json"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    s.assert_mode("home/.config/cc-anymodel/state.json", 0o600);
 
     // A model given alone keeps the provider and is remembered.
     s.ok(&["--model", "haiku"]);
@@ -513,42 +552,59 @@ fn stdio_and_exit_code_are_claudes() {
 }
 
 #[test]
+#[cfg(unix)]
 fn claude_replaces_the_process() {
     // Same PID means signals, job control and resizes go straight to claude.
     let s = Sandbox::ready();
-    let child = s
-        .cmd(&["-zai"])
-        .env("FAKE_MODE", "pid")
-        .stdout(Stdio::piped())
+    let child = s.cmd(&["-zai"]).spawn().unwrap();
+    let pid = child.id();
+    assert!(child.wait_with_output().unwrap().status.success());
+    assert_eq!(s.recorded("pid"), pid.to_string());
+}
+
+/// Kills cc-anymodel while claude runs, and returns the IDs of both.
+fn kill_while_running(s: &Sandbox, flag: &str) -> [String; 2] {
+    s.forget();
+    let mut child = s
+        .cmd(&[flag, "-p", "x"])
+        .env("FAKE_MODE", "wait")
         .spawn()
         .unwrap();
-    let pid = child.id();
-    let o = child.wait_with_output().unwrap();
-    assert_eq!(out(&o).trim(), pid.to_string());
+    // The last file claude writes.
+    assert!(soon(|| s.path("rec/pid").exists()));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let pids = [child.id().to_string(), s.recorded("pid")];
+    assert!(alive(&pids[1]));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    pids
+}
 
-    let status = s.cmd(&["-zai"]).env("FAKE_MODE", "term").status().unwrap();
-    assert_eq!(status.signal(), Some(15));
+#[test]
+fn killing_it_kills_claude() {
+    let s = Sandbox::ready();
+    for pid in kill_while_running(&s, "-zai") {
+        assert!(soon(|| !alive(&pid)));
+    }
 }
 
 #[test]
 fn claude_bin_from_config_and_missing_claude() {
     let s = Sandbox::ready();
     let zai = include_str!("../presets/zai.toml");
-    std::fs::rename(s.path("bin/claude"), s.path("other-claude")).unwrap();
+    let other = s.path(&exe("other-claude"));
+    std::fs::rename(s.path("bin").join(exe("claude")), &other).unwrap();
     let o = s
         .cmd(&["-zai"])
         .env("PATH", s.path("bin"))
         .output()
         .unwrap();
     assert!(!o.status.success());
-    assert!(err(&o).contains("claude が見つかりません"), "{}", err(&o));
+    assert!(err(&o).contains("が見つかりません"), "{}", err(&o));
 
     s.write(
         "c.toml",
-        &format!(
-            "claude_bin = \"{}\"\n{zai}",
-            s.path("other-claude").display()
-        ),
+        &format!("claude_bin = '{}'\n{zai}", other.display()),
     );
     let cfg = s.path("c.toml").display().to_string();
     s.ok(&["--config", &cfg, "-zai", "x"]);
@@ -581,7 +637,7 @@ fn config_overrides_and_validation() {
     assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9/x");
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "other-key");
     assert_eq!(tiers(&env), ["m1"; 5]);
-    assert!(env["CLAUDE_CONFIG_DIR"].ends_with("home/elsewhere"));
+    assert!(Path::new(&env["CLAUDE_CONFIG_DIR"]).ends_with("home/elsewhere"));
 
     let url =
         |u: &str| format!("[providers.zai]\nmodels = [{{ name = \"m\" }}]\nbase_url = \"{u}\"\n");
@@ -642,7 +698,7 @@ fn keys_are_checked_and_never_shown() {
     s.key("zai");
     s.chmod("home/.config/cc-anymodel/zai.key", 0o644);
     let o = s.ok(&["-zai"]);
-    assert!(err(&o).contains("chmod 600"), "{}", err(&o));
+    assert_eq!(err(&o).contains("chmod 600"), cfg!(unix), "{}", err(&o));
     assert!(o.stdout.is_empty(), "launch output must go to stderr");
     for o in [o, s.ok(&["status"]), s.ok(&["init", "-zai"])] {
         assert!(!out(&o).contains(KEY) && !err(&o).contains(KEY));
@@ -697,7 +753,7 @@ fn settings_that_override_the_provider_stop_the_launch() {
             .output()
             .unwrap();
         assert!(!o.status.success() && !s.launched(), "{text}");
-        let e = err(&o);
+        let e = err(&o).replace('\\', "/");
         assert!(e.contains(file) && e.contains(key), "{e}");
         assert!(!e.contains("VALUE"), "{e}");
         assert!(s.state().is_none());
@@ -754,8 +810,7 @@ fn init_creates_directories_once_and_overwrites_nothing() {
     let o = s.ok(&["init", "-zai"]);
     assert!(out(&o).contains("zai.key"));
     for d in ["home/.config/cc-anymodel", "home/.cc-anymodel"] {
-        let mode = std::fs::metadata(s.path(d)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{d}");
+        s.assert_mode(d, 0o700);
     }
     // Not a terminal: no key is asked for or created.
     assert!(!s.path("home/.config/cc-anymodel/zai.key").exists());
@@ -784,13 +839,13 @@ fn status_shows_providers_keys_and_claude() {
         "-refuseless",
         "glm-5.4[1m]",
         "9.9.9 (fake)",
-        "bin/claude",
+        s.path("bin").join(exe("claude")).to_str().unwrap(),
     ] {
         assert!(text.contains(want), "{want}: {text}");
     }
     // Asking claude for its version must not touch the main configuration.
     let env = read_env(&s.path("rec/version-env"));
-    assert!(env["CLAUDE_CONFIG_DIR"].ends_with("home/.cc-anymodel"));
+    assert!(Path::new(&env["CLAUDE_CONFIG_DIR"]).ends_with("home/.cc-anymodel"));
     assert!(!env.contains_key("ANTHROPIC_AUTH_TOKEN"));
 }
 
@@ -862,53 +917,25 @@ fn the_main_settings_are_never_suggested_for_editing() {
 
 // --- -openai and its relay --------------------------------------------------
 
-const RELAY: &str = "home/.local/share/cc-anymodel/relay";
-
-/// Stands in for the relay's Python: records what it was given, reports a port
-/// and lives as long as its parent, as relay/relay.py does.
-const FAKE_PYTHON: &str = r#"#!/bin/sh
-dir=$(cd "$(dirname "$0")/../../../../../../.." && pwd)/rec
-read -r given
-printf '%s' "$given" > "$dir/relay-given"
-printf '%s\0' "$@" > "$dir/relay-args"
-env -0 > "$dir/relay-env"
-echo $$ > "$dir/relay-pid"
-[ -e "$dir/relay-fails" ] && { echo "boom from python" >&2; exit 3; }
-echo 45678
-exec >&-
-while [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$PPID" ]; do sleep 0.1; done
-"#;
+const RELAY: &str = if cfg!(windows) {
+    "home/AppData/Local/cc-anymodel/relay"
+} else {
+    "home/.local/share/cc-anymodel/relay"
+};
 
 const CONFIG: &str = "home/.config/cc-anymodel/config.toml";
 
-/// A `uv` that puts the fake relay where the real one would go.
+/// With a `uv` that puts the fake relay where the real one would go.
 fn with_uv() -> Sandbox {
     let s = Sandbox::new();
-    s.executable("bin/uv", FAKE_UV.as_bytes());
-    s.executable("python", FAKE_PYTHON.as_bytes());
+    s.fake("uv");
     s
-}
-
-const FAKE_UV: &str = r#"#!/bin/sh
-printf '%s\0' "$@" >> "$FAKE_REC/uv-args"
-[ "$1" = venv ] && mkdir -p venv/bin && cp "$FAKE_PYTHON" venv/bin/python
-[ -z "$FAKE_UV_FAILS" ]
-"#;
-
-fn init_with_uv(s: &Sandbox, args: &[&str]) -> Output {
-    s.cmd(args)
-        .env("FAKE_PYTHON", s.path("python"))
-        .output()
-        .unwrap()
 }
 
 /// Set up for every direct provider and OpenAI.
 fn with_relay() -> Sandbox {
     let s = with_uv();
-    let o = init_with_uv(
-        &s,
-        &["init", "-openai", "-zai", "-openrouter", "-refuseless"],
-    );
+    let o = s.run(&["init", "-openai", "-zai", "-openrouter", "-refuseless"]);
     assert!(o.status.success(), "{}", err(&o));
     for p in ["openai", "zai", "openrouter", "refuseless"] {
         s.key(p);
@@ -921,12 +948,29 @@ fn relay_given(s: &Sandbox) -> serde_json::Value {
 }
 
 fn alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
+    if cfg!(windows) {
+        let filter = format!("PID eq {pid}");
+        let o = Command::new("tasklist")
+            .args(["/NH", "/FI", &filter])
+            .output()
+            .unwrap();
+        out(&o).split_whitespace().any(|w| w == pid)
+    } else {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+}
+
+/// Whether it becomes true within some seconds.
+fn soon(mut check: impl FnMut() -> bool) -> bool {
+    (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        check()
+    })
 }
 
 #[test]
@@ -979,17 +1023,14 @@ fn openai_goes_through_the_relay_and_claude_never_sees_the_key() {
 #[test]
 fn the_relay_stops_when_claude_exits_or_is_killed() {
     let s = with_relay();
-    for mode in ["", "term"] {
-        s.cmd(&["-openai", "-p", "x"])
-            .env("FAKE_MODE", mode)
-            .output()
-            .unwrap();
-        let pid = std::fs::read_to_string(s.path("rec/relay-pid")).unwrap();
-        let gone = (0..100).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            !alive(pid.trim())
-        });
-        assert!(gone, "relay {pid} outlived claude ({mode})");
+    s.ok(&["-openai", "-p", "x"]);
+    let pid = s.recorded("relay-pid");
+    assert!(soon(|| !alive(&pid)), "relay {pid} outlived claude");
+
+    let mut pids = kill_while_running(&s, "-openai").to_vec();
+    pids.push(s.recorded("relay-pid"));
+    for pid in pids {
+        assert!(soon(|| !alive(&pid)), "{pid} outlived cc-anymodel");
     }
 }
 
@@ -1033,8 +1074,7 @@ fn background_sessions_are_refused_with_the_relay_only() {
 #[test]
 fn the_relay_is_installed_from_pinned_hashes_only_when_asked() {
     let s = with_relay();
-    let args =
-        String::from_utf8_lossy(&std::fs::read(s.path("rec/uv-args")).unwrap()).replace('\0', " ");
+    let args = s.recorded("uv-args");
     assert!(args.contains("--require-hashes"), "{args}");
     let lock = std::fs::read_to_string(s.path(&format!("{RELAY}/requirements.txt"))).unwrap();
     assert!(lock.contains("litellm==") && lock.contains("--hash=sha256:"));
@@ -1053,7 +1093,6 @@ fn a_failed_relay_install_is_not_taken_for_a_finished_one() {
     s.write(&format!("{RELAY}/requirements.txt"), "older\n");
     let o = s
         .cmd(&["init", "-openai"])
-        .env("FAKE_PYTHON", s.path("python"))
         .env("FAKE_UV_FAILS", "1")
         .output()
         .unwrap();
@@ -1067,7 +1106,7 @@ fn a_failed_relay_install_is_not_taken_for_a_finished_one() {
 #[test]
 fn a_first_init_sets_up_gpt_and_gemini() {
     let s = with_uv();
-    let o = init_with_uv(&s, &["init"]);
+    let o = s.run(&["init"]);
     assert!(o.status.success(), "{}", err(&o));
     let config = std::fs::read_to_string(s.path(CONFIG)).unwrap();
     assert!(config.contains("[providers.openai]") && config.contains("[providers.gemini]"));
@@ -1093,7 +1132,7 @@ fn a_first_init_sets_up_gpt_and_gemini() {
 #[test]
 fn any_litellm_provider_works_from_the_config_alone() {
     let s = with_uv();
-    assert!(init_with_uv(&s, &["init"]).status.success());
+    assert!(s.run(&["init"]).status.success());
     s.write(
         CONFIG,
         "[providers.my-azure]\nlitellm = \"azure\"\nbase_url = \"https://x.example\"\n\
@@ -1123,7 +1162,7 @@ fn every_preset_is_valid() {
     let all = ["-openai", "-gemini", "-zai", "-openrouter", "-refuseless"];
     let mut args = vec!["init"];
     args.extend(all);
-    let o = init_with_uv(&s, &args);
+    let o = s.run(&args);
     assert!(o.status.success(), "{}", err(&o));
     for flag in all {
         s.key(&flag[1..]);
@@ -1141,7 +1180,7 @@ fn every_preset_is_valid() {
 const ID: &str = "11111111-2222-4333-8444-555555555555";
 
 fn with_conversation(s: &Sandbox) -> String {
-    let cwd = s.path("work").canonicalize().unwrap();
+    let cwd = s.path("work");
     let cwd = cwd.to_str().unwrap();
     let lines = [
         serde_json::json!({"type":"bridge-session","sessionId":ID,"secret":"BRIDGE"}),
@@ -1194,7 +1233,7 @@ fn handoff_copies_what_another_provider_can_read_and_resumes_it() {
         let env = s.env();
         assert!(env["ANTHROPIC_BASE_URL"].contains("z.ai"));
         assert_eq!(
-            Path::new(&env["PWD"]).canonicalize().unwrap(),
+            Path::new(&s.recorded("cwd")).canonicalize().unwrap(),
             s.path("work").canonicalize().unwrap()
         );
     }
@@ -1240,33 +1279,34 @@ fn handoff_does_not_guess() {
 
 // --- install, update, uninstall --------------------------------------------
 
-const BIN: &str = "home/.local/bin/cc-anymodel";
+const BIN: &str = if cfg!(windows) {
+    "home/.local/bin/cc-anymodel.exe"
+} else {
+    "home/.local/bin/cc-anymodel"
+};
 const ASSET: &str = if cfg!(target_os = "macos") {
     "cc-anymodel-macos"
+} else if cfg!(windows) {
+    "cc-anymodel-windows-x64.exe"
 } else {
     "cc-anymodel-linux-x64"
 };
 
-/// Serves files from $FAKE_RELEASE by the last part of the URL. `latest` is
-/// where the release page redirects to, which `-w` prints.
-const FAKE_CURL: &str = r#"#!/bin/sh
-o=
-while [ $# -gt 1 ]; do [ "$1" = -o ] && o=$2; [ "$1" = -w ] && o=; shift; done
-echo "$1" >> "$FAKE_RELEASE/urls"
-[ -e "$FAKE_RELEASE/${1##*/}" ] || { echo "404" >&2; exit 22; }
-if [ -n "$o" ]; then exec > "$o"; fi
-cat "$FAKE_RELEASE/${1##*/}"
-"#;
-
 /// A fake release `tag` whose binary says it is `version`.
 fn with_release(s: &Sandbox, tag: &str, version: &str) {
-    s.executable("bin/curl", FAKE_CURL.as_bytes());
+    s.fake("curl");
     s.write(
         "release/latest",
         &format!("https://github.com/x/y/releases/tag/{tag}"),
     );
-    let binary = format!("#!/bin/sh\necho cc-anymodel {version}\n");
-    s.write(&format!("release/{ASSET}"), &binary);
+    let binary = if cfg!(windows) {
+        let mut fake = std::fs::read(s.path("bin/curl.exe")).unwrap();
+        fake.extend(format!("{:>64}", format!("cc-anymodel release {version}")).bytes());
+        fake
+    } else {
+        format!("#!/bin/sh\necho cc-anymodel {version}\n").into_bytes()
+    };
+    std::fs::write(s.path("release").join(ASSET), &binary).unwrap();
     let hash: String = Sha256::digest(&binary)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -1282,13 +1322,14 @@ fn installed(s: &Sandbox, args: &[&str], stdin: &str) -> Output {
             &std::fs::read(env!("CARGO_BIN_EXE_cc-anymodel")).unwrap(),
         );
     }
-    let mut child = Command::new(s.path(BIN))
+    // Windows looks for curl beside the program first, and on PATH last.
+    let curl = s.path("bin/curl.exe");
+    if curl.exists() {
+        std::fs::copy(curl, s.path(BIN).with_file_name("curl.exe")).unwrap();
+    }
+    let mut child = s
+        .command(s.path(BIN))
         .args(args)
-        .env_clear()
-        .env("HOME", s.path("home"))
-        .env("PATH", format!("{}:/usr/bin:/bin", s.path("bin").display()))
-        .env("FAKE_RELEASE", s.path("release"))
-        .env("FAKE_REC", s.path("rec"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1298,21 +1339,31 @@ fn installed(s: &Sandbox, args: &[&str], stdin: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
+/// Whether nothing but the program is left, which takes Windows a moment.
+fn is_alone(s: &Sandbox) -> bool {
+    soon(|| {
+        let dir = std::fs::read_dir(s.path("home/.local/bin")).unwrap();
+        dir.filter(|e| e.as_ref().unwrap().file_name() != "curl.exe")
+            .count()
+            == 1
+    })
+}
+
 #[test]
 fn update_replaces_only_itself_with_a_verified_release() {
     let s = Sandbox::ready();
     with_release(&s, "v99.0.0", "99.0.0");
-    let claude = std::fs::read(s.path("bin/claude")).unwrap();
+    let claude = std::fs::read(s.path("bin").join(exe("claude"))).unwrap();
     assert!(out(&installed(&s, &["version"], "")).contains("新しい版 99.0.0"));
     let o = installed(&s, &["update"], "");
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(out(&installed(&s, &["-V"], "")), "cc-anymodel 99.0.0\n");
-    assert_eq!(std::fs::read(s.path("bin/claude")).unwrap(), claude);
+    assert_eq!(
+        std::fs::read(s.path("bin").join(exe("claude"))).unwrap(),
+        claude
+    );
     assert!(!s.launched());
-    let left = std::fs::read_dir(s.path("home/.local/bin"))
-        .unwrap()
-        .count();
-    assert_eq!(left, 1, "no temporary file is left");
+    assert!(is_alone(&s), "a temporary file is left");
 }
 
 #[test]
@@ -1324,12 +1375,7 @@ fn a_bad_or_unneeded_release_changes_nothing() {
         let same = std::fs::read(s.path(BIN)).unwrap()
             == std::fs::read(env!("CARGO_BIN_EXE_cc-anymodel")).unwrap();
         assert!(same, "the binary was replaced");
-        assert_eq!(
-            std::fs::read_dir(s.path("home/.local/bin"))
-                .unwrap()
-                .count(),
-            1
-        );
+        assert!(is_alone(s));
     };
     let s = Sandbox::ready();
     with_release(&s, &format!("v{current}"), current);
@@ -1367,13 +1413,13 @@ fn uninstall_asks_and_keeps_settings_and_conversations() {
     }
     let o = installed(&s, &["uninstall"], "y\n");
     assert!(o.status.success(), "{}", err(&o));
-    assert!(!s.path(BIN).exists());
-    assert!(!s.path("home/.local/share/cc-anymodel").exists());
+    assert!(soon(|| !s.path(BIN).exists()));
+    assert!(!s.path(RELAY).parent().unwrap().exists());
     for kept in [
         "home/.config/cc-anymodel/zai.key",
         "home/.cc-anymodel/history",
         "home/.claude/settings.json",
-        "bin/claude",
+        &format!("bin/{}", exe("claude")),
     ] {
         assert!(s.path(kept).exists(), "{kept}");
     }
@@ -1382,15 +1428,31 @@ fn uninstall_asks_and_keeps_settings_and_conversations() {
 #[test]
 fn install_script_verifies_the_hash_and_needs_claude() {
     let run = |s: &Sandbox| {
-        Command::new("sh")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh"))
-            .env_clear()
-            .env("HOME", s.path("home"))
-            .env("PATH", format!("{}:/usr/bin:/bin", s.path("bin").display()))
-            .env("TMPDIR", s.path("rec"))
-            .env("FAKE_RELEASE", s.path("release"))
-            .output()
-            .unwrap()
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut c = if cfg!(windows) {
+            let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let mut c = s.command(system.join("WindowsPowerShell/v1.0/powershell.exe"));
+            let script = root.join("install.ps1");
+            // Without it, PowerShell does not take an .exe for a command.
+            c.env("PATHEXT", ".EXE");
+            c.args(["-NoProfile", "-Command"]).arg(format!(
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+                 [IO.File]::ReadAllText('{}') | iex",
+                script.display()
+            ));
+            // With its folder already on PATH, the user's own is left alone.
+            let bin = s.path("home").join(".local").join("bin");
+            c.env(
+                "PATH",
+                std::env::join_paths([s.path("bin"), system, bin]).unwrap(),
+            );
+            c
+        } else {
+            let mut c = s.command("sh");
+            c.arg(root.join("install.sh")).env("TMPDIR", s.path("rec"));
+            c
+        };
+        c.output().unwrap()
     };
     let s = Sandbox::new();
     with_release(&s, "v99.0.0", "99.0.0");
@@ -1410,7 +1472,7 @@ fn install_script_verifies_the_hash_and_needs_claude() {
 
     let s = Sandbox::new();
     with_release(&s, "v99.0.0", "99.0.0");
-    std::fs::remove_file(s.path("bin/claude")).unwrap();
+    std::fs::remove_file(s.path("bin").join(exe("claude"))).unwrap();
     let o = run(&s);
     assert!(!o.status.success() && err(&o).contains("Claude Code"));
     assert!(!s.path(BIN).exists());
@@ -1419,14 +1481,32 @@ fn install_script_verifies_the_hash_and_needs_claude() {
 /// Runs the real `claude` through the real LiteLLM to a fake OpenAI, and
 /// returns its output and the requests that arrived.
 fn through_the_real_relay(fake_args: &[&str]) -> (Output, Vec<serde_json::Value>) {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let s = Sandbox::ready();
     s.key("openai");
-    std::fs::create_dir_all(s.path(RELAY).parent().unwrap()).unwrap();
-    let real = home.join(".local/share/cc-anymodel/relay");
-    std::os::unix::fs::symlink(real, s.path(RELAY)).unwrap();
+    // Windows finds the relay through this variable; elsewhere a link will do.
+    let data = std::env::var_os(if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "HOME"
+    })
+    .unwrap();
+    let relay = Path::new(&data).join(if cfg!(windows) {
+        "cc-anymodel/relay"
+    } else {
+        ".local/share/cc-anymodel/relay"
+    });
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(s.path(RELAY).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&relay, s.path(RELAY)).unwrap();
+    }
     let log = s.path("rec/upstream");
-    let mut upstream = Command::new("python3")
+    let python = if cfg!(windows) {
+        "venv/Scripts/python.exe"
+    } else {
+        "venv/bin/python"
+    };
+    let mut upstream = Command::new(relay.join(python))
         .args([
             "-I",
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_openai.py"),
@@ -1450,18 +1530,19 @@ fn through_the_real_relay(fake_args: &[&str]) -> (Output, Vec<serde_json::Value>
             port.trim()
         ),
     );
-    let o = s
-        .cmd(&[
-            "-openai",
-            "-p",
-            "go",
-            "--effort",
-            "low",
-            "--dangerously-skip-permissions",
-        ])
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .output()
-        .unwrap();
+    let mut c = s.cmd(&[
+        "-openai",
+        "-p",
+        "go",
+        "--effort",
+        "low",
+        "--dangerously-skip-permissions",
+    ]);
+    c.env("PATH", std::env::var_os("PATH").unwrap());
+    if cfg!(windows) {
+        c.env("LOCALAPPDATA", data);
+    }
+    let o = c.output().unwrap();
     upstream.kill().unwrap();
     upstream.wait().unwrap();
     let calls = std::fs::read_to_string(&log)
@@ -1472,11 +1553,11 @@ fn through_the_real_relay(fake_args: &[&str]) -> (Output, Vec<serde_json::Value>
     (o, calls)
 }
 
-// The next two need `claude`, `python3` and `cc-anymodel init`:
+// The next two need `claude` and `cc-anymodel init`:
 // `cargo test -- --ignored`
 
 #[test]
-#[ignore = "needs claude, python3 and the installed relay"]
+#[ignore = "needs claude and the installed relay"]
 fn real_claude_runs_a_tool_through_the_real_relay() {
     let (o, calls) = through_the_real_relay(&[]);
     assert!(out(&o).contains("RELAY_OK"), "{}{}", out(&o), err(&o));
@@ -1498,7 +1579,7 @@ fn real_claude_runs_a_tool_through_the_real_relay() {
 }
 
 #[test]
-#[ignore = "needs claude, python3 and the installed relay"]
+#[ignore = "needs claude and the installed relay"]
 fn used_up_credit_is_reported_without_retrying() {
     let (o, calls) = through_the_real_relay(&["out-of-credit"]);
     assert!(!o.status.success());

@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。全段階を実装済み。macOS と Linux（WSL）で偽の提供元を相手に、macOS では本物の OpenAI と Gemini でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との本物の通信は未検証
+- 状態: **承認済み（2026-12-24）**。全段階を実装済み。Windows ネイティブは 2026-12-24 に対象へ追加した。macOS、Linux（WSL）、Windows で偽の提供元を相手に、macOS では本物の OpenAI と Gemini でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との本物の通信は未検証
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -122,35 +122,40 @@ cc-anymodel [-<提供元>] [--model <MODEL>] [claude の引数...]
 - S-1 中継は `127.0.0.1` だけで待ち受け、起動ごとの使い捨てトークンを要求する
 - S-2 中継を使う提供元のキーは中継だけに渡し、Claude Code とその Bash からは見えないようにする
 - S-3 直結の提供元では、キーが Claude Code の環境に入る。この違いを README に書く
-- S-4 キーは `~/.config/cc-anymodel/<提供元>.key`（0600）に置く。`key_file` で codexSwitch のキーファイルも指定できる
+- S-4 キーは `~/.config/cc-anymodel/<提供元>.key`（0600。Windows では利用者のフォルダの権限に従う）に置く。`key_file` で codexSwitch のキーファイルも指定できる
 - S-5 キーをログ、`status`、エラーに表示しない
 - S-6 OpenAI には応答を保存しない指定（`store: false`）で送り、Claude Code の端末識別子は送らない
 
 ## 6. インストールとアンインストール
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/install.sh | sh   # macOS、Linux、WSL
+irm https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/install.ps1 | iex         # Windows（PowerShell）
 cc-anymodel uninstall
 ```
 
-- D-1 `~/.local/bin/cc-anymodel` に入れる。macOS は Apple シリコンと Intel の共用、Linux は x86_64 の静的リンク。`SHA256SUMS` と照合してから置く
+- D-1 `~/.local/bin/cc-anymodel` に入れる。macOS は Apple シリコンと Intel の共用、Linux は x86_64 の静的リンク、Windows は x86_64 で追加のランタイムが要らない exe。`SHA256SUMS` と照合してから置く
 - D-2 `claude` のファイル・リンク・別名は変更しない。`claude` がなければ、入れ方を案内して止まる
 - D-3 `uninstall` は実行ファイルと、自分で入れた中継だけを削除する。設定・キー・会話は残し、場所を表示する
 - D-4 アンインストール後、`claude` の動作と `~/.claude` は導入前と変わらない
+- D-5 スマート アプリ コントロールがオンの Windows には入れず、WSL での使い方を案内する。中継の Python も止められるため、cc-anymodel だけを別の形にしても動かない
 
 ## 7. 実装方針
 
 - Rust の単一バイナリ。codexSwitch の構成（設定、更新、アンインストール、配布）に揃える
-- `claude` へは `exec` で切り替わる。端末操作、シグナル、終了コードが `claude` そのものになる
-- 中継は、切り替わった後の `claude` の終了を見届けて止まる
-- 最初の対象は macOS。Linux（WSL）はその次。`exec` のない Windows ネイティブは対象外
+- macOS と Linux では、`claude` へ `exec` で切り替わる。端末操作、シグナル、終了コードが `claude` そのものになる
+- Windows には `exec` がないため、cc-anymodel が `claude` の終了を待つ。同じ端末と入出力を渡し、Ctrl-C は `claude` に任せ、終了コードをそのまま返す。cc-anymodel が強制終了されたら `claude` も終わらせる
+- Windows で起動するのは `claude.exe` だけ。npm の `claude.cmd` は間に `cmd.exe` が入り、引数と終了のしかたを保証できない
+- 中継は `claude` の終了を見届けて止まる。macOS と Linux ではプロセス ID、Windows では cc-anymodel が開いたままにする入力で判断する
+- 中継の場所は `~/.local/share/cc-anymodel/relay`、Windows では `%LOCALAPPDATA%\cc-anymodel\relay`
+- OS による違いは `src/os.rs` にまとめる
 
 ## 8. 受入条件
 
 | # | 条件 | 対象 |
 |---|---|---|
 | 1 | 記録用の偽 `claude` で、空文字・空白・改行・日本語・未知の引数が1バイトも変わらず届く | C-1, C-2 |
-| 2 | 標準入力、標準出力、終了コード、Ctrl-C、Ctrl-Z、画面サイズ変更が `claude` と同じ | 保証 A |
+| 2 | 標準入力、標準出力、終了コード、Ctrl-C、Ctrl-Z（Windows を除く）、画面サイズ変更が `claude` と同じ | 保証 A |
 | 3 | `claude --help` にある全コマンドが、`update` を除いてそのまま届く | 3.3 |
 | 4 | 起動・更新・削除の前後で、`~/.claude` と `~/.claude.json` を cc-anymodel が変更していない | I-1, D-4 |
 | 5 | 本体の Claude Code から呼んでも、親の接続先・認証・モデルが子に残らず、親も変わらない | I-2, I-3 |
@@ -174,6 +179,7 @@ cc-anymodel uninstall
 - 本物の OpenAI（`gpt-6.2-sol`、macOS、`-p`）: ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume`、WebSearch が完走する。会話の記録と中継のログにキーは残らない
 - 本物の Gemini（`gemini-4-carbon`、macOS、`-p`）: ファイルの作成と読み取りが完走する
 - 公開したリリースの `install.sh`、`update`、`uninstall`（macOS と WSL）。前後で本体の設定と `claude` は変わらない。リリースの公開直後は、`update` が数分ほど前の版を最新とみなすことがある
+- Windows 11（ネイティブ、本物の Claude Code と LiteLLM、偽の OpenAI）: ツール呼び出しの往復、残高切れの表示、対話画面の起動。Ctrl-C は起動したプログラムにだけ届き、その終了コードが返る。cc-anymodel を強制終了すると、`claude` も中継も残らない
 - `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、中継を使う提供元では拒否する
 - `claude` は作業フォルダ直下の `.claude/settings*.json` だけを読む（`-p` で確認）。`--worktree` はリポジトリ直下の設定を持ち込みうるため、I-5 の確認は最上位まで行う
 - `handoff`: 本体の会話の写しを `--resume` で開くと、ツールの呼び出しと結果を含む全体が別の提供元に届く。本体の共通指示と思考の署名は含まれない（偽の OpenAI で確認）

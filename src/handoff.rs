@@ -6,13 +6,12 @@
 //! that titles and the last prompt have lines of their own.
 
 use crate::config::{Config, State, create_private_dir, home, write_context};
-use crate::launch;
+use crate::{launch, os};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -189,10 +188,9 @@ const ATTACHMENTS: [&str; 4] = [
 /// and thinking, whose signatures only its own provider takes.
 fn copy(from: &Path, to: &Path) -> Result<()> {
     let tmp = to.with_extension(format!("{}.tmp", std::process::id()));
-    let file = std::fs::OpenOptions::new()
+    let file = os::private_file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(&tmp)
         .map_err(|e| write_context(&tmp, e))?;
     let copied = (|| -> Result<()> {
