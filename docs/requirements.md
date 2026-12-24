@@ -1,6 +1,6 @@
-# claudeSwitch 要件
+# ccAnymodel 要件
 
-- 状態: **草案（名称が未決）**。実装は未着手
+- 状態: **承認済み（2026-12-24）**。実装は未着手
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -8,10 +8,10 @@
 
 ## 1. 目的
 
-1. `claude` を `claude-switch` に置き換えるだけで、同じ引数のまま別の提供元のモデルを使える
+1. `claude` を `cc-anymodel` に置き換えるだけで、同じ引数のまま別の提供元のモデルを使える
 2. 本体の Claude Code（Claude のサブスク）に影響を与えない
 3. codexSwitch と同じ感覚で操作できる
-4. 本体の Claude Code から `claude-switch -openai -p ...` を呼び、実装などを任せられる
+4. 本体の Claude Code から `cc-anymodel -openai -p ...` を呼び、実装などを任せられる
 
 主な用途は、ChatGPT Pro / Business の利用者向け API クレジットを Claude Code で使うことです。このクレジットは [API キー経由の Codex を対象にしていません](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)。
 
@@ -40,7 +40,7 @@
 ### 3.1 起動（`claude` と同じ）
 
 ```text
-claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [claude の引数...]
+cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [claude の引数...]
 ```
 
 | ID | 要件 |
@@ -52,7 +52,7 @@ claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [cl
 | C-5 | `--model opus` / `sonnet` / `haiku` は、提供元のモデルに読み替える |
 | C-6 | `-p` の実行では「前回の内容」を更新しない（自動実行が手動の既定を変えないため） |
 | C-7 | 別々の端末で、違う提供元を同時に使える |
-| C-8 | claude-switch 自身の表示は標準エラーに出し、`--output-format json` の出力に混ぜない |
+| C-8 | cc-anymodel 自身の表示は標準エラーに出し、`--output-format json` の出力に混ぜない |
 
 ### 3.2 管理（codexSwitch と同じ）
 
@@ -62,11 +62,11 @@ claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [cl
 | `status` | 提供元、既定モデル、キーの有無、`claude` の場所と版を表示する | 起動中かどうかは表示しない（複数同時に使えるため） |
 | `handoff <会話名/ID> [-提供元]` | 本体の会話をコピーし、別の提供元で続ける。確認を求める | 起動するのはアプリではなく端末上の Claude Code |
 | `version` | 今の版と、最新かどうかを表示する | 同じ |
-| `update` | claude-switch **だけ**を最新のリリースに更新する。Claude Code 本体は更新しない | 同じ |
+| `update` | cc-anymodel **だけ**を最新のリリースに更新する。Claude Code 本体は更新しない | 同じ |
 | `uninstall` | 対象を表示し、確認してから削除する | 本体に加えて、自分で入れた中継も削除する |
-| `help` | claude-switch の説明を表示する | 同じ |
+| `help` | cc-anymodel の説明を表示する | 同じ |
 
-共通の `--config <PATH>` と `$CLAUDE_SWITCH_CONFIG` も先頭で受け付けます。
+共通の `--config <PATH>` と `$CC_ANYMODEL_CONFIG` も先頭で受け付けます。
 
 ### 3.3 予約語
 
@@ -74,21 +74,21 @@ claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [cl
 
 | 入力 | 動作 | `claude` 側を使う方法 |
 |---|---|---|
-| `claude-switch update` | claude-switch を更新 | `claude update` または `claude-switch -- update` |
-| `init` `status` `handoff` `version` `uninstall` `help` が**最初の語** | 管理コマンド | `claude-switch -- status`（1語のプロンプトとして渡す） |
+| `cc-anymodel update` | cc-anymodel を更新 | `claude update` または `cc-anymodel -- update` |
+| `init` `status` `handoff` `version` `uninstall` `help` が**最初の語** | 管理コマンド | `cc-anymodel -- status`（1語のプロンプトとして渡す） |
 | `--version` `-v` `--help` `-h` | **`claude` に渡す** | — |
-| `-V` | claude-switch の版 | — |
+| `-V` | cc-anymodel の版 | — |
 
-`claude` の実在のコマンドと衝突するのは `update` だけです（2.1.357 で確認済み）。先頭の `--` は claude-switch が取り除きます。
+`claude` の実在のコマンドと衝突するのは `update` だけです（2.1.357 で確認済み）。先頭の `--` は cc-anymodel が取り除きます。
 
 ## 4. 本体への影響をなくす
 
 | これまでの課題 | 要件 |
 |---|---|
-| 設定・履歴の混在 | **I-1** `CLAUDE_CONFIG_DIR=~/.claude-switch` で起動する。`~/.claude` と `~/.claude.json` には書き込まない。読むのは `handoff` だけ |
+| 設定・履歴の混在 | **I-1** `CLAUDE_CONFIG_DIR=~/.cc-anymodel` で起動する。`~/.claude` と `~/.claude.json` には書き込まない。読むのは `handoff` だけ |
 | 接続先の漏れ | **I-2** 環境変数は起動するプロセスにだけ渡す。シェルの設定や `settings.json` には書かない |
 | 親の設定の引き継ぎ | **I-3** 親から受け継いだ接続先・認証・モデル指定の環境変数は、消してから設定し直す（親の `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` などが残らないようにする） |
-| Claude Code 本体の共有 | **I-4** `DISABLE_AUTOUPDATER=1` で起動し、claude-switch の利用中に本体を自動更新しない。`claude_bin` で別の版を指定できる |
+| Claude Code 本体の共有 | **I-4** `DISABLE_AUTOUPDATER=1` で起動し、cc-anymodel の利用中に本体を自動更新しない。`claude_bin` で別の版を指定できる |
 | リポジトリの設定による接続先の変更 | **I-5** `.claude/settings*.json` の `env` などが接続先や認証を上書きする場合は、起動前に止めて該当ファイルを示す |
 | 作業フォルダの共有 | **I-6** 既定は `claude` と同じ動作（今のフォルダを編集）。分けるときは `claude` の `--worktree` をそのまま使う |
 | 別端末での中継の起動 | **I-7** 中継は必要なときに自動で起動・終了する。利用者は意識しない |
@@ -98,7 +98,7 @@ claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [cl
 
 **残る共有:** 今のフォルダのファイルと、リポジトリ内の `CLAUDE.md`・設定は `claude` と同じように使います。これを切り離すと「置き換えるだけで動く」を満たせません。
 
-**引き継がないもの:** 本体の `~/.claude` にある `CLAUDE.md`、skills、MCP、ログインは使いません。本体の委譲ルールを子が読んで再委譲するのを防ぐためです。必要なものは `claude-switch mcp add ...` などで追加します。
+**引き継がないもの:** 本体の `~/.claude` にある `CLAUDE.md`、skills、MCP、ログインは使いません。本体の委譲ルールを子が読んで再委譲するのを防ぐためです。必要なものは `cc-anymodel mcp add ...` などで追加します。
 
 ## 5. 提供元
 
@@ -119,17 +119,17 @@ claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [cl
 - S-1 中継は `127.0.0.1` だけで待ち受け、起動ごとの使い捨てトークンを要求する
 - S-2 OpenAI のキーは中継だけに渡し、Claude Code とその Bash からは見えないようにする
 - S-3 直結の提供元では、キーが Claude Code の環境に入る。この違いを README に書く
-- S-4 キーは `~/.config/claude-switch/<提供元>.key`（0600）に置く。`key_file` で codexSwitch のキーファイルも指定できる
+- S-4 キーは `~/.config/cc-anymodel/<提供元>.key`（0600）に置く。`key_file` で codexSwitch のキーファイルも指定できる
 - S-5 キーをログ、`status`、エラーに表示しない
 
 ## 6. インストールとアンインストール
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/claudeSwitch/main/install.sh | sh
-claude-switch uninstall
+curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/install.sh | sh
+cc-anymodel uninstall
 ```
 
-- D-1 `~/.local/bin/claude-switch` に入れる。`SHA256SUMS` と照合してから置く
+- D-1 `~/.local/bin/cc-anymodel` に入れる。`SHA256SUMS` と照合してから置く
 - D-2 `claude` のファイル・リンク・別名は変更しない。`claude` がなければ、入れ方を案内して止まる
 - D-3 `uninstall` は実行ファイルと、自分で入れた中継だけを削除する。設定・キー・会話は残し、場所を表示する
 - D-4 アンインストール後、`claude` の動作と `~/.claude` は導入前と変わらない
@@ -148,7 +148,7 @@ claude-switch uninstall
 | 1 | 記録用の偽 `claude` で、空文字・空白・改行・日本語・未知の引数が1バイトも変わらず届く | C-1, C-2 |
 | 2 | 標準入力、標準出力、終了コード、Ctrl-C、Ctrl-Z、画面サイズ変更が `claude` と同じ | 保証 A |
 | 3 | `claude --help` にある全コマンドが、`update` を除いてそのまま届く | 3.3 |
-| 4 | 起動・更新・削除の前後で、`~/.claude` と `~/.claude.json` を claude-switch が変更していない | I-1, D-4 |
+| 4 | 起動・更新・削除の前後で、`~/.claude` と `~/.claude.json` を cc-anymodel が変更していない | I-1, D-4 |
 | 5 | 本体の Claude Code から呼んでも、親の接続先・認証・モデルが子に残らず、親も変わらない | I-2, I-3 |
 | 6 | 2つの端末で違う提供元を同時に使える | C-7 |
 | 7 | 提供元ごとに、ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume` が完走する | 保証 B |
@@ -180,13 +180,14 @@ claude-switch uninstall
 
 決定（2026-12-24）
 
-1. `claude-switch update` は claude-switch だけを更新する。Claude Code 本体は `claude update` で更新する
+1. `cc-anymodel update` は cc-anymodel だけを更新する。Claude Code 本体は `claude update` で更新する
 2. 本体の skills・MCP・`CLAUDE.md` は引き継がない
-3. 名称を変更する
+3. 名称は `cc-anymodel`（リポジトリは `ccAnymodel`）とする。README、`help`、GitHub の説明に「Claude Code を別の提供元のモデルで動かす非公式 CLI」と書く
+4. codexSwitch も同じ命名（`codex-anymodel`）に揃えることを検討する。改名と改修は codexSwitch 側で別に決め、このリポジトリからは変更しない
 
-未決
+### codexSwitch と揃えるもの
 
-- **新しい名称。** 「claude-switch」「claudeSwitch」は仮の名前。決まったらコマンド名、リポジトリ名、設定の置き場所、環境変数名をまとめて変える
+提供元の指定（`-zai` など）、管理コマンド、キーファイルの形式、`~/.config/<コマンド名>/config.toml` の書き方を揃える。コードの共有ライブラリは作らない。接続の形式（Messages と Responses）と起動するもの（端末の CLI とデスクトップアプリ）が違い、共通部分が小さいため。
 
 ## 11. 進め方
 
