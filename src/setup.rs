@@ -5,7 +5,7 @@ use crate::config::{
     is_valid_key, new_file, own_dir, preset, write_context,
 };
 use crate::launch::isolated;
-use crate::relay;
+use crate::{os, relay};
 use anyhow::{Context, Result, bail};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -159,7 +159,7 @@ pub fn status(cfg: &Config) -> Result<()> {
 /// Removes this binary and the relay it installed, after asking. Settings,
 /// keys and conversations stay.
 pub fn uninstall(cfg: &Config) -> Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = os::own_path()?;
     let relay = relay::dir();
     println!("削除するもの:\n  {}", exe.display());
     if relay.exists() {

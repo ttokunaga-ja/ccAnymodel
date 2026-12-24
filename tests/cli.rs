@@ -1414,6 +1414,7 @@ fn uninstall_asks_and_keeps_settings_and_conversations() {
     let o = installed(&s, &["uninstall"], "y\n");
     assert!(o.status.success(), "{}", err(&o));
     assert!(soon(|| !s.path(BIN).exists()));
+    assert!(!out(&o).contains(r"\\?\"), "{}", out(&o));
     assert!(!s.path(RELAY).parent().unwrap().exists());
     for kept in [
         "home/.config/cc-anymodel/zai.key",

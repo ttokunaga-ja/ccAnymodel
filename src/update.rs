@@ -52,7 +52,7 @@ pub fn run() -> Result<()> {
         bail!("ダウンロードした {ASSET} のハッシュが一致しません。今の版はそのままです");
     }
 
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = os::own_path()?;
     let new = exe.with_file_name(format!(
         ".cc-anymodel.{}.new{}",
         std::process::id(),

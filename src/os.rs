@@ -9,7 +9,7 @@ mod imp {
     use std::io;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::process::CommandExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     pub fn private_dir() -> DirBuilder {
@@ -22,6 +22,11 @@ mod imp {
         let mut file = OpenOptions::new();
         file.mode(0o600);
         file
+    }
+
+    /// This program itself, not a link to it.
+    pub fn own_path() -> io::Result<PathBuf> {
+        std::env::current_exe()?.canonicalize()
     }
 
     pub fn make_executable(path: &Path) -> io::Result<()> {
@@ -56,7 +61,7 @@ mod imp {
     use std::io;
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command};
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
@@ -75,6 +80,11 @@ mod imp {
 
     pub fn private_file() -> OpenOptions {
         OpenOptions::new()
+    }
+
+    /// As it is: `canonicalize` would show the user a path with `\\?\` in front.
+    pub fn own_path() -> io::Result<PathBuf> {
+        std::env::current_exe()
     }
 
     pub fn make_executable(_: &Path) -> io::Result<()> {
