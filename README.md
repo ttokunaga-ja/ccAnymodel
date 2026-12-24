@@ -8,7 +8,7 @@ Run Claude Code on other model providers. Unofficial; not affiliated with Anthro
 
 > **非公式ツールです。** Anthropic とは無関係で、Anthropic による承認・保証はありません。npm の `anymodel` など、同じ「AnyModel」を名乗る他のツールとも無関係です。
 
-**状態: 4つの提供元での起動と分離まで実装済み。macOS と Linux（WSL）で試験していますが、実際の提供元との通信は未検証です。** `handoff`、`update`、`uninstall`、インストーラーはまだありません。要件は [docs/requirements.md](docs/requirements.md) にあります。
+**状態: 4つの提供元での起動と分離まで実装済み。macOS と Linux（WSL）で試験しています。実際の提供元との通信は、OpenAI は macOS で確認済み、Z.ai / OpenRouter / Refuseless は未検証です。** `handoff`、`update`、`uninstall`、インストーラーはまだありません。要件は [docs/requirements.md](docs/requirements.md) にあります。
 
 ## 使い方
 

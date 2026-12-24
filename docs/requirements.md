@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。第2段階（`-openai` と中継）も実装済みで、macOS と Linux（WSL）で偽の OpenAI を相手に試験した。実際の提供元との通信（受入条件 7・10）は未検証。`handoff`、配布は未実装
+- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。第2段階（`-openai` と中継）も実装済みで、macOS と Linux（WSL）で偽の OpenAI を相手に、macOS では本物の OpenAI でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との実際の通信は未検証。`handoff`、配布は未実装
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -168,14 +168,14 @@ cc-anymodel uninstall
 - `--model sonnet` が、指定した別のモデル名に読み替えられる
 - `--dangerously-skip-permissions`、`-p`、`mcp list` が動く
 - `-openai`（本物の LiteLLM 1.115.0 と偽の OpenAI）: ツール呼び出しの往復、思考の引き継ぎ、`--effort`、残高切れの表示。`claude` を強制終了しても中継は残らない。中継の起動は 3〜4 秒（初回は約 10 秒）
+- 本物の OpenAI（`gpt-6.2-sol`、macOS、`-p`）: ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume`、WebSearch が完走する。会話の記録と中継のログにキーは残らない
 - `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、`-openai` では拒否する
 - `claude` は作業フォルダ直下の `.claude/settings*.json` だけを読む（`-p` で確認）。`--worktree` はリポジトリ直下の設定を持ち込みうるため、I-5 の確認は最上位まで行う
 - `-zai` のような指定は `claude` には存在しない
 
 **未検証**
 
-- 実際の提供元との通信すべて
-- `-openai` での WebSearch、画像、並列ツール、サブエージェント、`--resume`
+- 直結の3社との実際の通信。`-openai` の無料クレジットからの消費、画像の入力
 - `handoff`: 会話ファイルは公開仕様ではなく、別の提供元が過去の思考の署名を受け付けるかも不明
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` が中継のモデルに効くこと
 
