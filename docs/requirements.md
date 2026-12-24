@@ -1,0 +1,190 @@
+# claudeSwitch 要件
+
+- 状態: **草案（承認待ち）**。実装は未着手
+- 作成: 2026-12-24
+- 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
+
+「確認済み」は実際に動かしたか一次資料で確かめたもの、「未検証」は実装時に確かめるものです。
+
+## 1. 目的
+
+1. `claude` を `claude-switch` に置き換えるだけで、同じ引数のまま別の提供元のモデルを使える
+2. 本体の Claude Code（Claude のサブスク）に影響を与えない
+3. codexSwitch と同じ感覚で操作できる
+4. 本体の Claude Code から `claude-switch -openai -p ...` を呼び、実装などを任せられる
+
+主な用途は、ChatGPT Pro / Business の利用者向け API クレジットを Claude Code で使うことです。このクレジットは [API キー経由の Codex を対象にしていません](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)。
+
+### 対象外
+
+- Claude Code 本体の改変・同梱
+- Claude のサブスクのログイン情報の読み取り・保存・中継、複数アカウントの切替
+- ChatGPT のサブスクのログインを API の代わりに使うこと
+- GUI、複数の提供元をまたぐ自動切替
+
+## 2. 保証の範囲
+
+「すべて動作」を、検証できる3段階に分けます。
+
+| 段階 | 内容 | 扱い |
+|---|---|---|
+| **A. 呼び出し** | 引数、標準入出力、終了コード、シグナル、端末操作、作業フォルダ | **保証する。** 例外は 3.3 の予約語だけ |
+| **B. 手元の機能** | ファイル編集、Bash、MCP、hooks、skills、サブエージェント、`-p`、`--resume`、`--worktree` | 提供元ごとの受入試験に通ったものを「対応」とする |
+| **C. Anthropic のサーバーに依存する機能** | `--cloud`、`--teleport`、`--remote-control`、`ultrareview`、`setup-token` など | **保証できない。** 引数はそのまま渡し、Claude Code のエラーを表示する |
+
+- C はツール側では補えません。たとえば Remote Control は、接続先が Anthropic 以外だと Claude Code が無効にします
+- モデルの回答の品質と、Claude 以外のモデルの動作は保証しません。Anthropic も [サポート対象外](https://code.claude.com/docs/en/llm-gateway) としています
+
+## 3. コマンド
+
+### 3.1 起動（`claude` と同じ）
+
+```text
+claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [claude の引数...]
+```
+
+| ID | 要件 |
+|---|---|
+| C-1 | 解釈しない引数は、順序も値も変えずに `claude` へ渡す。引数の一覧を持たず、将来増えた引数もそのまま通す |
+| C-2 | 提供元の指定は**先頭でだけ**解釈する。`-p "-openai"` のような値を誤認しない |
+| C-3 | 提供元の指定がなければ、前回と同じ提供元とモデルを使う。前回がなければ `init` を案内して 0 以外で終わる |
+| C-4 | 提供元を指定し、モデルを指定しなければ、その提供元の既定モデルを使う |
+| C-5 | `--model opus` / `sonnet` / `haiku` は、提供元のモデルに読み替える |
+| C-6 | `-p` の実行では「前回の内容」を更新しない（自動実行が手動の既定を変えないため） |
+| C-7 | 別々の端末で、違う提供元を同時に使える |
+| C-8 | claude-switch 自身の表示は標準エラーに出し、`--output-format json` の出力に混ぜない |
+
+### 3.2 管理（codexSwitch と同じ）
+
+| コマンド | 動作 | codexSwitch との違い |
+|---|---|---|
+| `init` | 設定を作り、API キーの置き場所を案内する。何度実行しても安全 | `-openai` を使う場合だけ中継も入れる |
+| `status` | 提供元、既定モデル、キーの有無、`claude` の場所と版を表示する | 起動中かどうかは表示しない（複数同時に使えるため） |
+| `handoff <会話名/ID> [-提供元]` | 本体の会話をコピーし、別の提供元で続ける。確認を求める | 起動するのはアプリではなく端末上の Claude Code |
+| `version` | 今の版と、最新かどうかを表示する | 同じ |
+| `update` | claude-switch を最新のリリースに更新する | 同じ |
+| `uninstall` | 対象を表示し、確認してから削除する | 本体に加えて、自分で入れた中継も削除する |
+| `help` | claude-switch の説明を表示する | 同じ |
+
+共通の `--config <PATH>` と `$CLAUDE_SWITCH_CONFIG` も先頭で受け付けます。
+
+### 3.3 予約語
+
+`claude` と codexSwitch の両方に合わせると、次だけが衝突します。
+
+| 入力 | 動作 | `claude` 側を使う方法 |
+|---|---|---|
+| `claude-switch update` | claude-switch を更新 | `claude update` または `claude-switch -- update` |
+| `init` `status` `handoff` `version` `uninstall` `help` が**最初の語** | 管理コマンド | `claude-switch -- status`（1語のプロンプトとして渡す） |
+| `--version` `-v` `--help` `-h` | **`claude` に渡す** | — |
+| `-V` | claude-switch の版 | — |
+
+`claude` の実在のコマンドと衝突するのは `update` だけです（2.1.357 で確認済み）。先頭の `--` は claude-switch が取り除きます。
+
+## 4. 本体への影響をなくす
+
+| これまでの課題 | 要件 |
+|---|---|
+| 設定・履歴の混在 | **I-1** `CLAUDE_CONFIG_DIR=~/.claude-switch` で起動する。`~/.claude` と `~/.claude.json` には書き込まない。読むのは `handoff` だけ |
+| 接続先の漏れ | **I-2** 環境変数は起動するプロセスにだけ渡す。シェルの設定や `settings.json` には書かない |
+| 親の設定の引き継ぎ | **I-3** 親から受け継いだ接続先・認証・モデル指定の環境変数は、消してから設定し直す（親の `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` などが残らないようにする） |
+| Claude Code 本体の共有 | **I-4** `DISABLE_AUTOUPDATER=1` で起動し、claude-switch の利用中に本体を自動更新しない。`claude_bin` で別の版を指定できる |
+| リポジトリの設定による接続先の変更 | **I-5** `.claude/settings*.json` の `env` などが接続先や認証を上書きする場合は、起動前に止めて該当ファイルを示す |
+| 作業フォルダの共有 | **I-6** 既定は `claude` と同じ動作（今のフォルダを編集）。分けるときは `claude` の `--worktree` をそのまま使う |
+| 別端末での中継の起動 | **I-7** 中継は必要なときに自動で起動・終了する。利用者は意識しない |
+| 文脈長の誤認 | **I-8** モデル一覧に文脈長を持ち、`CLAUDE_CODE_MAX_CONTEXT_TOKENS` を自動で設定する |
+| 費用表示の誤り | **I-9** 費用は提供元の管理画面で確認するものとする。`--max-budget-usd` を使うときは、正しく効かない可能性を標準エラーに出す |
+| サンドボックスによる停止 | **I-10** 書き込みや通信を拒否されたら、原因と必要な許可を表示する。親の設定は自動で変えない |
+
+**残る共有:** 今のフォルダのファイルと、リポジトリ内の `CLAUDE.md`・設定は `claude` と同じように使います。これを切り離すと「置き換えるだけで動く」を満たせません。
+
+**引き継がないもの:** 本体の `~/.claude` にある `CLAUDE.md`、skills、MCP、ログインは使いません。本体の委譲ルールを子が読んで再委譲するのを防ぐためです。必要なものは `claude-switch mcp add ...` などで追加します。
+
+## 5. 提供元
+
+| 指定 | 接続方法 | 接続先 | 根拠 |
+|---|---|---|---|
+| `-zai` | 直結 | `https://api.z.ai/api/anthropic` | [公式](https://docs.z.ai/devpack/tool/claude) |
+| `-openrouter` | 直結 | `https://openrouter.ai/api` | [公式](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration)。動作保証は Anthropic 提供分のみ |
+| `-refuseless` | 直結 | Anthropic 互換の `/v1/messages` | [公式](https://docs.refuseless.com/api/messages) |
+| `-openai` | **中継**（Messages → Responses に変換） | OpenAI API | [LiteLLM](https://docs.litellm.ai/docs/anthropic_unified/messages_to_responses_mapping) |
+
+- P-1 提供元の違いは「接続先・認証・直結か中継か・モデル一覧」のデータで表し、提供元ごとの分岐を増やさない
+- P-2 変換は自作せず LiteLLM に任せる。版を固定し、専用の環境に入れる
+- P-3 `-openai` を使わない人には、LiteLLM も Python も求めない
+- P-4 Gemini は、`-openai` の受入試験に通ってから追加する
+
+### 中継とキーの安全
+
+- S-1 中継は `127.0.0.1` だけで待ち受け、起動ごとの使い捨てトークンを要求する
+- S-2 OpenAI のキーは中継だけに渡し、Claude Code とその Bash からは見えないようにする
+- S-3 直結の提供元では、キーが Claude Code の環境に入る。この違いを README に書く
+- S-4 キーは `~/.config/claude-switch/<提供元>.key`（0600）に置く。`key_file` で codexSwitch のキーファイルも指定できる
+- S-5 キーをログ、`status`、エラーに表示しない
+
+## 6. インストールとアンインストール
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/claudeSwitch/main/install.sh | sh
+claude-switch uninstall
+```
+
+- D-1 `~/.local/bin/claude-switch` に入れる。`SHA256SUMS` と照合してから置く
+- D-2 `claude` のファイル・リンク・別名は変更しない。`claude` がなければ、入れ方を案内して止まる
+- D-3 `uninstall` は実行ファイルと、自分で入れた中継だけを削除する。設定・キー・会話は残し、場所を表示する
+- D-4 アンインストール後、`claude` の動作と `~/.claude` は導入前と変わらない
+
+## 7. 実装方針
+
+- Rust の単一バイナリ。codexSwitch の構成（設定、更新、アンインストール、配布）に揃える
+- `claude` へは `exec` で切り替わる。端末操作、シグナル、終了コードが `claude` そのものになる
+- 中継は、切り替わった後の `claude` の終了を見届けて止まる
+- 最初の対象は macOS。Linux（WSL）はその次。`exec` のない Windows ネイティブは対象外
+
+## 8. 受入条件
+
+| # | 条件 | 対象 |
+|---|---|---|
+| 1 | 記録用の偽 `claude` で、空文字・空白・改行・日本語・未知の引数が1バイトも変わらず届く | C-1, C-2 |
+| 2 | 標準入力、標準出力、終了コード、Ctrl-C、Ctrl-Z、画面サイズ変更が `claude` と同じ | 保証 A |
+| 3 | `claude --help` にある全コマンドが、`update` を除いてそのまま届く | 3.3 |
+| 4 | 起動・更新・削除の前後で、`~/.claude` と `~/.claude.json` を claude-switch が変更していない | I-1, D-4 |
+| 5 | 本体の Claude Code から呼んでも、親の接続先・認証・モデルが子に残らず、親も変わらない | I-2, I-3 |
+| 6 | 2つの端末で違う提供元を同時に使える | C-7 |
+| 7 | 提供元ごとに、ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume` が完走する | 保証 B |
+| 8 | `claude` の正常終了・強制終了のどちらでも、中継が残らない | I-7 |
+| 9 | Claude Code の環境変数とログに OpenAI のキーがない | S-2, S-5 |
+| 10 | OpenAI の管理画面で、無料クレジットから消費されている | 目的 |
+
+7 と 10 は実際のキーが必要で、少額の消費を伴います。
+
+## 9. 確認の状況
+
+**確認済み**（ダミーのローカルサーバーを使用）
+
+- `CLAUDE_CONFIG_DIR` と接続先を変えて起動しても、本体の `settings.json` と `CLAUDE.md` は変わらない
+- 子の履歴と設定は別のフォルダに入り、本体の共通指示は送信内容に含まれない
+- `--model sonnet` が、指定した別のモデル名に読み替えられる
+- `--dangerously-skip-permissions`、`-p`、`mcp list` が動く
+- `-zai` のような指定は `claude` には存在しない
+
+**未検証**
+
+- 実際の提供元との通信すべて。LiteLLM 経由のツール呼び出しを含む
+- `--bg` の会話は `claude` の終了後も続くため、中継が先に止まる可能性がある。確かめるまで `-openai` では非対応とする
+- `handoff`: 会話ファイルは公開仕様ではなく、別の提供元が過去の思考の署名を受け付けるかも不明
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS` が中継のモデルに効くこと
+- 中継の起動にかかる時間
+
+## 10. 決めてほしいこと
+
+1. **`claude-switch update` の意味。** この草案は codexSwitch に合わせ、claude-switch 自身を更新する。`claude` に完全に合わせるなら本体の更新になる
+2. **本体の skills・MCP・`CLAUDE.md` を引き継がないこと。** この草案は影響の分離を優先している
+3. **公開するときの名前。** Anthropic は、[製品名に Claude Code や Anthropic の名前を使うことを認めていない](https://code.claude.com/docs/en/legal-and-compliance)。「claude-switch」が該当するかは要確認。npm と PyPI には同名の別ツールがある
+
+## 11. 進め方
+
+1. 直結の提供元で、起動・分離・管理コマンド（受入条件 1〜6）
+2. `-openai` と中継（7〜10）
+3. `handoff`
+4. 配布（`install.sh`、`update`、`uninstall`、リリース）
