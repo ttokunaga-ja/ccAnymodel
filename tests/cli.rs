@@ -49,8 +49,7 @@ impl Sandbox {
             std::fs::create_dir_all(s.path(d)).unwrap();
         }
         s.write("work/.git/HEAD", "ref: refs/heads/main\n");
-        s.write("bin/claude", FAKE);
-        s.chmod("bin/claude", 0o755);
+        s.executable("bin/claude", FAKE.as_bytes());
         s
     }
 
@@ -71,6 +70,21 @@ impl Sandbox {
         let p = self.path(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
+    }
+
+    /// Written by a child process: if a test thread held the file open for
+    /// writing while another one forks, Linux would refuse to run it (ETXTBSY).
+    fn executable(&self, rel: &str, content: &[u8]) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+            .arg(p)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(content).unwrap();
+        assert!(child.wait().unwrap().success());
     }
 
     fn chmod(&self, rel: &str, mode: u32) {
@@ -710,12 +724,16 @@ fn harmless_settings_and_settings_outside_the_repository_are_fine() {
 fn version_and_help() {
     let s = Sandbox::new();
     let v = format!("cc-anymodel {}\n", env!("CARGO_PKG_VERSION"));
-    for a in ["version", "-V"] {
-        assert_eq!(out(&s.ok(&[a])), v);
-    }
+    assert_eq!(out(&s.ok(&["-V"])), v);
     assert!(out(&s.ok(&["help"])).contains("非公式"));
     assert!(!s.launched());
-    for args in [&["status", "x"][..], &["init", "-zai"], &["help", "x"]] {
+    for args in [
+        &["status", "x"][..],
+        &["init", "-zai"],
+        &["help", "x"],
+        &["update", "--help"],
+        &["uninstall", "-y"],
+    ] {
         assert!(!s.run(args).status.success(), "{args:?}");
     }
 }
@@ -723,7 +741,7 @@ fn version_and_help() {
 #[test]
 fn unfinished_features_fail_clearly() {
     let s = Sandbox::ready();
-    for args in [&["handoff", "x"][..], &["update"], &["uninstall"]] {
+    for args in [&["handoff", "x"][..], &["handoff"]] {
         let o = s.run(args);
         assert!(!o.status.success(), "{args:?}");
         assert!(err(&o).contains("まだ使えません"), "{}", err(&o));
@@ -867,13 +885,9 @@ while [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$PPID" ]; do sleep 0.1; done
 fn with_relay() -> Sandbox {
     let s = Sandbox::ready();
     s.key("openai");
-    s.write(
-        "bin/uv",
-        "#!/bin/sh\nprintf '%s\\0' \"$@\" >> \"$FAKE_REC/uv-args\"\n[ \"$1\" = venv ] && mkdir -p venv/bin && cp \"$FAKE_PYTHON\" venv/bin/python\n[ -z \"$FAKE_UV_FAILS\" ]\n",
-    );
-    s.chmod("bin/uv", 0o755);
-    s.write("python", FAKE_PYTHON);
-    s.chmod("python", 0o755);
+    s.executable("bin/uv",
+        "#!/bin/sh\nprintf '%s\\0' \"$@\" >> \"$FAKE_REC/uv-args\"\n[ \"$1\" = venv ] && mkdir -p venv/bin && cp \"$FAKE_PYTHON\" venv/bin/python\n[ -z \"$FAKE_UV_FAILS\" ]\n".as_bytes());
+    s.executable("python", FAKE_PYTHON.as_bytes());
     let o = s
         .cmd(&["init", "-openai"])
         .env("FAKE_PYTHON", s.path("python"))
@@ -1020,6 +1034,180 @@ fn a_failed_relay_install_is_not_taken_for_a_finished_one() {
     assert!(!o.status.success());
     assert!(!s.run(&["-openai", "-p", "x"]).status.success());
     assert!(!s.launched());
+}
+
+// --- install, update, uninstall --------------------------------------------
+
+const BIN: &str = "home/.local/bin/cc-anymodel";
+const ASSET: &str = if cfg!(target_os = "macos") {
+    "cc-anymodel-macos"
+} else {
+    "cc-anymodel-linux-x64"
+};
+
+/// Serves files from $FAKE_RELEASE by the last part of the URL.
+const FAKE_CURL: &str = r#"#!/bin/sh
+o=
+while [ $# -gt 1 ]; do [ "$1" = -o ] && o=$2; shift; done
+echo "$1" >> "$FAKE_RELEASE/urls"
+[ -e "$FAKE_RELEASE/${1##*/}" ] || { echo "404" >&2; exit 22; }
+if [ -n "$o" ]; then exec > "$o"; fi
+cat "$FAKE_RELEASE/${1##*/}"
+"#;
+
+/// A fake release `tag` whose binary says it is `version`.
+fn with_release(s: &Sandbox, tag: &str, version: &str) {
+    s.executable("bin/curl", FAKE_CURL.as_bytes());
+    s.write("release/latest", &format!(r#"{{"tag_name":"{tag}"}}"#));
+    let binary = format!("#!/bin/sh\necho cc-anymodel {version}\n");
+    s.write(&format!("release/{ASSET}"), &binary);
+    let hash: String = Sha256::digest(&binary)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    s.write("release/SHA256SUMS", &format!("{hash}  {ASSET}\n"));
+}
+
+/// Runs a copy in the sandbox, because the command replaces or removes itself.
+fn installed(s: &Sandbox, args: &[&str], stdin: &str) -> Output {
+    if !s.path(BIN).exists() {
+        s.executable(
+            BIN,
+            &std::fs::read(env!("CARGO_BIN_EXE_cc-anymodel")).unwrap(),
+        );
+    }
+    let mut child = Command::new(s.path(BIN))
+        .args(args)
+        .env_clear()
+        .env("HOME", s.path("home"))
+        .env("PATH", format!("{}:/usr/bin:/bin", s.path("bin").display()))
+        .env("FAKE_RELEASE", s.path("release"))
+        .env("FAKE_REC", s.path("rec"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn update_replaces_only_itself_with_a_verified_release() {
+    let s = Sandbox::ready();
+    with_release(&s, "v99.0.0", "99.0.0");
+    let claude = std::fs::read(s.path("bin/claude")).unwrap();
+    assert!(out(&installed(&s, &["version"], "")).contains("新しい版 99.0.0"));
+    let o = installed(&s, &["update"], "");
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&installed(&s, &["-V"], "")), "cc-anymodel 99.0.0\n");
+    assert_eq!(std::fs::read(s.path("bin/claude")).unwrap(), claude);
+    assert!(!s.launched());
+    let left = std::fs::read_dir(s.path("home/.local/bin"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 1, "no temporary file is left");
+}
+
+#[test]
+fn a_bad_or_unneeded_release_changes_nothing() {
+    let current = env!("CARGO_PKG_VERSION");
+    let check = |s: &Sandbox, ok: bool| {
+        let o = installed(s, &["update"], "");
+        assert_eq!(o.status.success(), ok, "{}{}", out(&o), err(&o));
+        let same = std::fs::read(s.path(BIN)).unwrap()
+            == std::fs::read(env!("CARGO_BIN_EXE_cc-anymodel")).unwrap();
+        assert!(same, "the binary was replaced");
+        assert_eq!(
+            std::fs::read_dir(s.path("home/.local/bin"))
+                .unwrap()
+                .count(),
+            1
+        );
+    };
+    let s = Sandbox::ready();
+    with_release(&s, &format!("v{current}"), current);
+    check(&s, true);
+    assert!(out(&installed(&s, &["version"], "")).contains("最新です"));
+
+    // It claims another version than it is.
+    let s = Sandbox::ready();
+    with_release(&s, "v99.0.0", "98.0.0");
+    check(&s, false);
+
+    let s = Sandbox::ready();
+    with_release(&s, "v99.0.0", "99.0.0");
+    s.write(
+        "release/SHA256SUMS",
+        &format!("{}  {ASSET}\n", "0".repeat(64)),
+    );
+    check(&s, false);
+
+    // Offline: `version` still tells the version.
+    std::fs::remove_file(s.path("release/latest")).unwrap();
+    check(&s, false);
+    let o = installed(&s, &["version"], "");
+    assert!(o.status.success() && out(&o).contains(current));
+}
+
+#[test]
+fn uninstall_asks_and_keeps_settings_and_conversations() {
+    let s = with_relay();
+    s.write("home/.cc-anymodel/history", "keep");
+    s.write("home/.claude/settings.json", "{}");
+    for answer in ["", "n\n"] {
+        assert!(installed(&s, &["uninstall"], answer).status.success());
+        assert!(s.path(BIN).exists() && s.path(RELAY).exists());
+    }
+    let o = installed(&s, &["uninstall"], "y\n");
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(!s.path(BIN).exists());
+    assert!(!s.path("home/.local/share/cc-anymodel").exists());
+    for kept in [
+        "home/.config/cc-anymodel/zai.key",
+        "home/.cc-anymodel/history",
+        "home/.claude/settings.json",
+        "bin/claude",
+    ] {
+        assert!(s.path(kept).exists(), "{kept}");
+    }
+}
+
+#[test]
+fn install_script_verifies_the_hash_and_needs_claude() {
+    let run = |s: &Sandbox| {
+        Command::new("sh")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh"))
+            .env_clear()
+            .env("HOME", s.path("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", s.path("bin").display()))
+            .env("TMPDIR", s.path("rec"))
+            .env("FAKE_RELEASE", s.path("release"))
+            .output()
+            .unwrap()
+    };
+    let s = Sandbox::new();
+    with_release(&s, "v99.0.0", "99.0.0");
+    let o = run(&s);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("cc-anymodel 99.0.0"));
+    assert!(s.path(BIN).exists());
+
+    let s = Sandbox::new();
+    with_release(&s, "v99.0.0", "99.0.0");
+    s.write(
+        "release/SHA256SUMS",
+        &format!("{}  {ASSET}\n", "0".repeat(64)),
+    );
+    assert!(!run(&s).status.success());
+    assert!(!s.path(BIN).exists());
+
+    let s = Sandbox::new();
+    with_release(&s, "v99.0.0", "99.0.0");
+    std::fs::remove_file(s.path("bin/claude")).unwrap();
+    let o = run(&s);
+    assert!(!o.status.success() && err(&o).contains("Claude Code"));
+    assert!(!s.path(BIN).exists());
 }
 
 /// Runs the real `claude` through the real LiteLLM to a fake OpenAI, and

@@ -46,7 +46,7 @@ pub struct Relay {
     pub token: String,
 }
 
-fn dir() -> PathBuf {
+pub fn dir() -> PathBuf {
     home().join(".local/share/cc-anymodel/relay")
 }
 

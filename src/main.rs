@@ -6,6 +6,7 @@ mod config;
 mod launch;
 mod relay;
 mod setup;
+mod update;
 
 use anyhow::{Result, bail};
 use config::Config;
@@ -21,13 +22,15 @@ cc-anymodel — Claude Code を別の提供元のモデルで動かす非公式 
   cc-anymodel init           設定の場所を作り、API キーの置き場所を案内する
   cc-anymodel init -openai   加えて、-openai に必要な中継（LiteLLM）を入れる。uv が必要
   cc-anymodel status         提供元、既定モデル、キーの有無、claude の場所と版を表示する
-  cc-anymodel version | -V   cc-anymodel の版を表示する
+  cc-anymodel version        cc-anymodel の版と、最新かどうかを表示する（-V は版だけ）
+  cc-anymodel update         cc-anymodel だけを最新の版に更新する
+  cc-anymodel uninstall      cc-anymodel と中継を削除する（確認あり。設定と会話は残す）
   cc-anymodel help           この説明を表示する
   cc-anymodel -- <引数...>   すべて claude に渡す（例: cc-anymodel -- status）
 
 提供元を省くと、前回と同じ提供元とモデルを使います（-p の実行は前回の内容を変えません）。
 --help と --version は claude に渡ります。
-handoff、update、uninstall はまだ使えません。";
+handoff はまだ使えません。";
 
 fn main() -> ExitCode {
     // Rust ignores SIGPIPE, which makes `println!` panic when piped into `head`.
@@ -59,7 +62,7 @@ fn run(mut args: Vec<OsString>) -> Result<()> {
             setup::init(&load()?)?;
             relay::install()
         }
-        Some(c @ ("init" | "status" | "version" | "-V" | "help")) => {
+        Some(c @ ("init" | "status" | "version" | "-V" | "update" | "uninstall" | "help")) => {
             if args.len() > 1 {
                 bail!(
                     "{c} に引数は指定できません。claude に渡すには cc-anymodel -- {c} ... とします"
@@ -72,14 +75,20 @@ fn run(mut args: Vec<OsString>) -> Result<()> {
                     println!("{HELP}");
                     Ok(())
                 }
+                "update" => update::run(),
+                "uninstall" => setup::uninstall(&load()?),
+                "version" => {
+                    update::version();
+                    Ok(())
+                }
                 _ => {
-                    println!("cc-anymodel {}", env!("CARGO_PKG_VERSION"));
+                    println!("cc-anymodel {}", update::CURRENT);
                     Ok(())
                 }
             }
         }
-        Some(c @ ("handoff" | "update" | "uninstall")) => {
-            bail!("{c} はまだ使えません")
+        Some("handoff") => {
+            bail!("handoff はまだ使えません")
         }
         Some(flag @ ("-zai" | "-openrouter" | "-refuseless" | "-openai")) => {
             args.remove(0);

@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。第2段階（`-openai` と中継）も実装済みで、macOS と Linux（WSL）で偽の OpenAI を相手に、macOS では本物の OpenAI でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との実際の通信は未検証。`handoff`、配布は未実装
+- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。第2段階（`-openai` と中継）も実装済みで、macOS と Linux（WSL）で偽の OpenAI を相手に、macOS では本物の OpenAI でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との実際の通信は未検証。第3段階（配布）も実装済み。`handoff` は未実装
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/ttokunaga-ja/ccAnymodel/main/instal
 cc-anymodel uninstall
 ```
 
-- D-1 `~/.local/bin/cc-anymodel` に入れる。`SHA256SUMS` と照合してから置く
+- D-1 `~/.local/bin/cc-anymodel` に入れる。macOS は Apple シリコンと Intel の共用、Linux は x86_64 の静的リンク。`SHA256SUMS` と照合してから置く
 - D-2 `claude` のファイル・リンク・別名は変更しない。`claude` がなければ、入れ方を案内して止まる
 - D-3 `uninstall` は実行ファイルと、自分で入れた中継だけを削除する。設定・キー・会話は残し、場所を表示する
 - D-4 アンインストール後、`claude` の動作と `~/.claude` は導入前と変わらない
@@ -197,5 +197,5 @@ cc-anymodel uninstall
 
 1. 直結の提供元で、起動・分離・管理コマンド（受入条件 1〜6）
 2. `-openai` と中継（7〜10）
-3. `handoff`
-4. 配布（`install.sh`、`update`、`uninstall`、リリース）
+3. 配布（`install.sh`、`update`、`uninstall`、リリース）
+4. `handoff`

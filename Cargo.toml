@@ -3,6 +3,7 @@ name = "cc-anymodel"
 version = "0.1.0"
 edition = "2024"
 description = "Run Claude Code on other model providers (unofficial)"
+license = "MIT"
 repository = "https://github.com/ttokunaga-ja/ccAnymodel"
 readme = "README.md"
 
@@ -13,10 +14,10 @@ libc = "0.2.189"
 rpassword = "7.5.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+sha2 = "0.11.0"
 toml = "1.2"
 
 [dev-dependencies]
-sha2 = "0.11.0"
 tempfile = "3"
 
 [profile.release]

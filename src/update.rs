@@ -1,0 +1,121 @@
+//! `update` and `version`: this binary against the latest GitHub release.
+//! Claude Code itself is never touched.
+
+use crate::config::write_context;
+use anyhow::{Context, Result, bail};
+use sha2::{Digest, Sha256};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+const REPO: &str = "https://github.com/ttokunaga-ja/ccAnymodel";
+const LATEST: &str = "https://api.github.com/repos/ttokunaga-ja/ccAnymodel/releases/latest";
+const ASSET: &str = if cfg!(target_os = "macos") {
+    "cc-anymodel-macos"
+} else {
+    "cc-anymodel-linux-x64"
+};
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+
+type Version = (u64, u64, u64);
+
+/// `-V` prints the version alone and stays offline.
+pub fn version() {
+    let standing = match latest() {
+        Ok(v) if Some(v) > parse(CURRENT) => format!(
+            "新しい版 {} があります。cc-anymodel update で更新できます",
+            show(v)
+        ),
+        Ok(_) => "最新です".to_owned(),
+        Err(e) => format!("最新の版を確認できませんでした: {e:#}"),
+    };
+    println!("cc-anymodel {CURRENT}（{standing}）");
+}
+
+pub fn run() -> Result<()> {
+    let latest = latest()?;
+    if Some(latest) <= parse(CURRENT) {
+        println!("最新です（{CURRENT}）");
+        return Ok(());
+    }
+    let new_version = show(latest);
+    println!("{CURRENT} → {new_version} に更新します");
+    let base = format!("{REPO}/releases/download/v{new_version}");
+    let sums = String::from_utf8(get(&format!("{base}/SHA256SUMS"))?)?;
+    let bytes = get(&format!("{base}/{ASSET}"))?;
+    let hash: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if checksum(&sums, ASSET) != Some(hash.as_str()) {
+        bail!("ダウンロードした {ASSET} のハッシュが一致しません。今の版はそのままです");
+    }
+
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let new = exe.with_file_name(format!(".cc-anymodel.{}.new", std::process::id()));
+    let replaced = install(&new, &bytes, &new_version)
+        .and_then(|()| std::fs::rename(&new, &exe).map_err(|e| write_context(&exe, e)));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    replaced?;
+    println!("更新しました: {}", exe.display());
+    Ok(())
+}
+
+/// Before anything is replaced, the new binary must run here and be the version
+/// the release claims, or every update would install it again.
+fn install(new: &Path, bytes: &[u8], version: &str) -> Result<()> {
+    std::fs::write(new, bytes).map_err(|e| write_context(new, e))?;
+    std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))?;
+    let out = Command::new(new)
+        .arg("-V")
+        .output()
+        .context("新しい版を実行できません。今の版はそのままです")?;
+    let shown = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() || shown.trim() != format!("cc-anymodel {version}") {
+        bail!("新しい版の確認に失敗しました。今の版はそのままです");
+    }
+    Ok(())
+}
+
+fn latest() -> Result<Version> {
+    let release: serde_json::Value =
+        serde_json::from_slice(&get(LATEST)?).context("リリースの情報を読めません")?;
+    release["tag_name"]
+        .as_str()
+        .and_then(|t| parse(t.strip_prefix('v')?))
+        .context("最新のリリースの版を読み取れません")
+}
+
+fn get(url: &str) -> Result<Vec<u8>> {
+    let out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "120", url])
+        .output()
+        .context("curl を実行できません")?;
+    if !out.status.success() {
+        bail!(
+            "ダウンロードできませんでした（{url}）: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(out.stdout)
+}
+
+fn parse(version: &str) -> Option<Version> {
+    let mut parts = version.split('.').map(|p| p.parse().ok());
+    let v = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(v)
+}
+
+fn show((major, minor, patch): Version) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+/// The hash listed for `name` in `sha256sum` output.
+fn checksum<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.split_once(char::is_whitespace)?;
+        (file.trim().trim_start_matches('*') == name).then_some(hash)
+    })
+}

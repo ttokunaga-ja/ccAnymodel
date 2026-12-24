@@ -1,12 +1,12 @@
-//! `init` and `status`.
+//! `init`, `status` and `uninstall`.
 
 use crate::config::{
     Config, State, create_private_dir, create_private_file, is_valid_key, own_dir, write_context,
 };
 use crate::launch::isolated;
 use crate::relay;
-use anyhow::Result;
-use std::io::IsTerminal;
+use anyhow::{Context, Result};
+use std::io::{IsTerminal, Write};
 
 /// Safe to repeat: creates what is missing and overwrites nothing.
 pub fn init(cfg: &Config) -> Result<()> {
@@ -89,5 +89,39 @@ pub fn status(cfg: &Config) -> Result<()> {
         Err(e) => println!("claude      : {e:#}"),
     }
     println!("設定先      : {}", cfg.config_dir.display());
+    Ok(())
+}
+
+/// Removes this binary and the relay it installed, after asking. Settings,
+/// keys and conversations stay.
+pub fn uninstall(cfg: &Config) -> Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let relay = relay::dir();
+    println!("削除するもの:\n  {}", exe.display());
+    if relay.exists() {
+        println!("  {}（中継）", relay.display());
+    }
+    println!(
+        "残すもの:\n  {}（設定と API キー）\n  {}（会話と Claude Code の設定）",
+        own_dir().display(),
+        cfg.config_dir.display()
+    );
+    println!("claude と ~/.claude には触れません。動いている cc-anymodel は先に終了してください");
+    print!("削除しますか？ [y/N]: ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+        println!("やめました。何も変更していません");
+        return Ok(());
+    }
+    if relay.exists() {
+        std::fs::remove_dir_all(&relay)
+            .with_context(|| format!("削除できません: {}", relay.display()))?;
+        // Ours too, once nothing else is in it.
+        let _ = relay.parent().map(std::fs::remove_dir);
+    }
+    std::fs::remove_file(&exe).with_context(|| format!("削除できません: {}", exe.display()))?;
+    println!("削除しました");
     Ok(())
 }
