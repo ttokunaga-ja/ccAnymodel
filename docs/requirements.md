@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。全段階を実装済み。macOS と Linux（WSL）で偽の提供元を相手に、macOS では本物の OpenAI でも試験した。受入条件 10（無料クレジットからの消費）と、OpenAI 以外の本物の提供元との通信は未検証
+- 状態: **承認済み（2026-12-24）**。全段階を実装済み。macOS と Linux（WSL）で偽の提供元を相手に、macOS では本物の OpenAI と Gemini でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との本物の通信は未検証
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -172,6 +172,7 @@ cc-anymodel uninstall
 - `--dangerously-skip-permissions`、`-p`、`mcp list` が動く
 - `-openai`（本物の LiteLLM 1.116.0rc1 と偽の OpenAI）: ツール呼び出しの往復、思考の引き継ぎ、`--effort`、残高切れの表示。`claude` を強制終了しても中継は残らない。中継の起動は 3〜4 秒（初回は約 10 秒）
 - 本物の OpenAI（`gpt-6.2-sol`、macOS、`-p`）: ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume`、WebSearch が完走する。会話の記録と中継のログにキーは残らない
+- 本物の Gemini（`gemini-4-carbon`、macOS、`-p`）: ファイルの作成と読み取りが完走する
 - 公開したリリースの `install.sh`、`update`、`uninstall`（macOS と WSL）。前後で本体の設定と `claude` は変わらない。リリースの公開直後は、`update` が数分ほど前の版を最新とみなすことがある
 - `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、中継を使う提供元では拒否する
 - `claude` は作業フォルダ直下の `.claude/settings*.json` だけを読む（`-p` で確認）。`--worktree` はリポジトリ直下の設定を持ち込みうるため、I-5 の確認は最上位まで行う
@@ -180,7 +181,7 @@ cc-anymodel uninstall
 
 **未検証**
 
-- Gemini と直結の3社との本物の通信。`-openai` の無料クレジットからの消費、画像の入力
+- 直結の3社との本物の通信。`-openai` の無料クレジットからの消費、画像の入力
 - `handoff` の、画面での続きと巨大な会話（数百 MB）
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` が中継のモデルに効くこと
 
