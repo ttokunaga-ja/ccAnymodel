@@ -170,7 +170,7 @@ cc-anymodel uninstall
 - 子の履歴と設定は別のフォルダに入り、本体の共通指示は送信内容に含まれない
 - `--model sonnet` が、指定した別のモデル名に読み替えられる
 - `--dangerously-skip-permissions`、`-p`、`mcp list` が動く
-- `-openai`（本物の LiteLLM 1.115.0 と偽の OpenAI）: ツール呼び出しの往復、思考の引き継ぎ、`--effort`、残高切れの表示。`claude` を強制終了しても中継は残らない。中継の起動は 3〜4 秒（初回は約 10 秒）
+- `-openai`（本物の LiteLLM 1.116.0rc1 と偽の OpenAI）: ツール呼び出しの往復、思考の引き継ぎ、`--effort`、残高切れの表示。`claude` を強制終了しても中継は残らない。中継の起動は 3〜4 秒（初回は約 10 秒）
 - 本物の OpenAI（`gpt-6.2-sol`、macOS、`-p`）: ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume`、WebSearch が完走する。会話の記録と中継のログにキーは残らない
 - 公開したリリースの `install.sh`、`update`、`uninstall`（macOS と WSL）。前後で本体の設定と `claude` は変わらない。リリースの公開直後は、`update` が数分ほど前の版を最新とみなすことがある
 - `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、中継を使う提供元では拒否する
