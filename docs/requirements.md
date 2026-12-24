@@ -1,6 +1,6 @@
 # claudeSwitch 要件
 
-- 状態: **草案（承認待ち）**。実装は未着手
+- 状態: **草案（名称が未決）**。実装は未着手
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -62,7 +62,7 @@ claude-switch [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [cl
 | `status` | 提供元、既定モデル、キーの有無、`claude` の場所と版を表示する | 起動中かどうかは表示しない（複数同時に使えるため） |
 | `handoff <会話名/ID> [-提供元]` | 本体の会話をコピーし、別の提供元で続ける。確認を求める | 起動するのはアプリではなく端末上の Claude Code |
 | `version` | 今の版と、最新かどうかを表示する | 同じ |
-| `update` | claude-switch を最新のリリースに更新する | 同じ |
+| `update` | claude-switch **だけ**を最新のリリースに更新する。Claude Code 本体は更新しない | 同じ |
 | `uninstall` | 対象を表示し、確認してから削除する | 本体に加えて、自分で入れた中継も削除する |
 | `help` | claude-switch の説明を表示する | 同じ |
 
@@ -176,11 +176,17 @@ claude-switch uninstall
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` が中継のモデルに効くこと
 - 中継の起動にかかる時間
 
-## 10. 決めてほしいこと
+## 10. 決定事項と未決事項
 
-1. **`claude-switch update` の意味。** この草案は codexSwitch に合わせ、claude-switch 自身を更新する。`claude` に完全に合わせるなら本体の更新になる
-2. **本体の skills・MCP・`CLAUDE.md` を引き継がないこと。** この草案は影響の分離を優先している
-3. **公開するときの名前。** Anthropic は、[製品名に Claude Code や Anthropic の名前を使うことを認めていない](https://code.claude.com/docs/en/legal-and-compliance)。「claude-switch」が該当するかは要確認。npm と PyPI には同名の別ツールがある
+決定（2026-12-24）
+
+1. `claude-switch update` は claude-switch だけを更新する。Claude Code 本体は `claude update` で更新する
+2. 本体の skills・MCP・`CLAUDE.md` は引き継がない
+3. 名称を変更する
+
+未決
+
+- **新しい名称。** 「claude-switch」「claudeSwitch」は仮の名前。決まったらコマンド名、リポジトリ名、設定の置き場所、環境変数名をまとめて変える
 
 ## 11. 進め方
 
