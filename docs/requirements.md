@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。実装は未着手
+- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。実際の提供元との通信は未検証。中継、`handoff`、配布は未実装
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -74,7 +74,7 @@ cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [clau
 
 | 入力 | 動作 | `claude` 側を使う方法 |
 |---|---|---|
-| `cc-anymodel update` | cc-anymodel を更新 | `claude update` または `cc-anymodel -- update` |
+| `cc-anymodel update` | cc-anymodel を更新。提供元の指定の後ろに書いたときは、本体を誤って更新しないようエラーにする | `claude update` または `cc-anymodel -- update` |
 | `init` `status` `handoff` `version` `uninstall` `help` が**最初の語** | 管理コマンド | `cc-anymodel -- status`（1語のプロンプトとして渡す） |
 | `--version` `-v` `--help` `-h` | **`claude` に渡す** | — |
 | `-V` | cc-anymodel の版 | — |
@@ -183,7 +183,8 @@ cc-anymodel uninstall
 1. `cc-anymodel update` は cc-anymodel だけを更新する。Claude Code 本体は `claude update` で更新する
 2. 本体の skills・MCP・`CLAUDE.md` は引き継がない
 3. 名称は `cc-anymodel`（リポジトリは `ccAnymodel`）とする。README、`help`、GitHub の説明に「Claude Code を別の提供元のモデルで動かす非公式 CLI」と書く
-4. codexSwitch も同じ命名（`codex-anymodel`）に揃えることを検討する。改名と改修は codexSwitch 側で別に決め、このリポジトリからは変更しない
+4. codexSwitch も `codex-anymodel`（リポジトリは `codexAnymodel`）に改名し、保存場所も `~/.codex-anymodel` などに変える。以前の設定と会話は自動では引き継がない。この文書の「codexSwitch」は改名前の 0.2.6 を指す
+5. 既存の「AnyModel」と名前が近いことは承知のうえで、この名称を使う。README に無関係であることを書く
 
 ### codexSwitch と揃えるもの
 
