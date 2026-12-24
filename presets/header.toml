@@ -1,0 +1,12 @@
+# cc-anymodel の設定。提供元とモデルはすべてここで決まります。
+#
+# [providers.<名前>] を足すと cc-anymodel -<名前> で起動できます。
+#   litellm        LiteLLM の提供元名（https://docs.litellm.ai/docs/providers）。中継が Claude Code の形式に変換する
+#   base_url       litellm なし: Anthropic 互換の接続先。litellm あり: 接続先を変えるときだけ
+#   models         使うモデル。先頭が既定。context は会話を圧縮する目安のトークン数（省略可）
+#   small_model    haiku の代わりに使う軽いモデル（省略すると既定のモデル）
+#   key_file       API キーのファイル（省略すると ~/.config/cc-anymodel/<名前>.key）
+#   litellm_params LiteLLM に渡す追加の指定（省略可）
+#
+# claude_bin = "/path/to/claude"   # 既定: PATH の claude
+# config_dir = "~/.cc-anymodel"    # 起動する Claude Code の設定と会話の場所

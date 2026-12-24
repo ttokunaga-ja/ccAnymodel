@@ -1,6 +1,6 @@
 # ccAnymodel 要件
 
-- 状態: **承認済み（2026-12-24）**。第1段階（直結の提供元の起動・分離・`init`／`status`／`version`／`help`）を実装済み。第2段階（`-openai` と中継）も実装済みで、macOS と Linux（WSL）で偽の OpenAI を相手に、macOS では本物の OpenAI でも試験した。受入条件 10（無料クレジットからの消費）と、直結の3社との実際の通信は未検証。第3段階（配布）も実装済み。`handoff` は未実装
+- 状態: **承認済み（2026-12-24）**。全段階を実装済み。macOS と Linux（WSL）で偽の提供元を相手に、macOS では本物の OpenAI でも試験した。受入条件 10（無料クレジットからの消費）と、OpenAI 以外の本物の提供元との通信は未検証
 - 作成: 2026-12-24
 - 確認した版: Claude Code 2.1.357 / codexSwitch 0.2.6
 
@@ -40,7 +40,7 @@
 ### 3.1 起動（`claude` と同じ）
 
 ```text
-cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [claude の引数...]
+cc-anymodel [-<提供元>] [--model <MODEL>] [claude の引数...]
 ```
 
 | ID | 要件 |
@@ -58,7 +58,7 @@ cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [clau
 
 | コマンド | 動作 | codexSwitch との違い |
 |---|---|---|
-| `init` | 設定を作り、API キーの置き場所を案内する。何度実行しても安全 | `init -openai` のときだけ中継も入れる |
+| `init` | 設定を作り、API キーを尋ね、必要なら中継を入れる。最初は OpenAI と Gemini。`init -zai` などで用意済みの提供元を足す。何度実行しても安全 | 最初の提供元が違う（codex-anymodel は Claude と Gemini） |
 | `status` | 提供元、既定モデル、キーの有無、`claude` の場所と版を表示する | 起動中かどうかは表示しない（複数同時に使えるため） |
 | `handoff <会話名/ID> [-提供元]` | 本体の会話をコピーし、別の提供元で続ける。確認を求める | 起動するのはアプリではなく端末上の Claude Code |
 | `version` | 今の版と、最新かどうかを表示する | 同じ |
@@ -102,22 +102,25 @@ cc-anymodel [-zai | -openrouter | -refuseless | -openai] [--model <MODEL>] [clau
 
 ## 5. 提供元
 
-| 指定 | 接続方法 | 接続先 | 根拠 |
+提供元とモデルは設定ファイルのデータであり、コードには書かない。LiteLLM が対応する提供元と、Anthropic 互換の接続先なら、設定だけで追加できる。
+
+| 用意済みの指定 | 接続方法 | 接続先 | 根拠 |
 |---|---|---|---|
+| `-openai`（最初から） | **中継**（Messages → Responses に変換） | OpenAI API | [LiteLLM](https://docs.litellm.ai/docs/anthropic_unified/messages_to_responses_mapping) |
+| `-gemini`（最初から） | **中継** | Gemini API | [モデル](https://ai.google.dev/gemini-api/docs/models)、[LiteLLM](https://docs.litellm.ai/docs/providers/gemini) |
 | `-zai` | 直結 | `https://api.z.ai/api/anthropic` | [公式](https://docs.z.ai/devpack/tool/claude) |
 | `-openrouter` | 直結 | `https://openrouter.ai/api` | [公式](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration)。動作保証は Anthropic 提供分のみ |
 | `-refuseless` | 直結 | Anthropic 互換の `/v1/messages` | [公式](https://docs.refuseless.com/api/messages) |
-| `-openai` | **中継**（Messages → Responses に変換） | OpenAI API | [LiteLLM](https://docs.litellm.ai/docs/anthropic_unified/messages_to_responses_mapping) |
 
-- P-1 提供元の違いは「接続先・認証・直結か中継か・モデル一覧」のデータで表し、提供元ごとの分岐を増やさない
+- P-1 提供元の違いは「接続先・認証・直結か中継か・モデル一覧」のデータで表し、提供元ごとの分岐を作らない
 - P-2 変換は自作せず LiteLLM に任せる。版を固定し、専用の環境に入れる。依存関係はすべてハッシュで固定し、導入には `uv` を使う
-- P-3 `-openai` を使わない人には、LiteLLM も Python も求めない
-- P-4 Gemini は、`-openai` の受入試験に通ってから追加する
+- P-3 直結の提供元だけを使う人には、LiteLLM も Python も求めない
+- P-4 `init` は、最初に OpenAI と Gemini を設定する。既にある設定は書き換えず、足りない提供元だけを足す
 
 ### 中継とキーの安全
 
 - S-1 中継は `127.0.0.1` だけで待ち受け、起動ごとの使い捨てトークンを要求する
-- S-2 OpenAI のキーは中継だけに渡し、Claude Code とその Bash からは見えないようにする
+- S-2 中継を使う提供元のキーは中継だけに渡し、Claude Code とその Bash からは見えないようにする
 - S-3 直結の提供元では、キーが Claude Code の環境に入る。この違いを README に書く
 - S-4 キーは `~/.config/cc-anymodel/<提供元>.key`（0600）に置く。`key_file` で codexSwitch のキーファイルも指定できる
 - S-5 キーをログ、`status`、エラーに表示しない
@@ -154,7 +157,7 @@ cc-anymodel uninstall
 | 6 | 2つの端末で違う提供元を同時に使える | C-7 |
 | 7 | 提供元ごとに、ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume` が完走する | 保証 B |
 | 8 | `claude` の正常終了・強制終了のどちらでも、中継が残らない | I-7 |
-| 9 | Claude Code の環境変数とログに OpenAI のキーがない | S-2, S-5 |
+| 9 | Claude Code の環境変数とログに、中継を使う提供元のキーがない | S-2, S-5 |
 | 10 | OpenAI の管理画面で、無料クレジットから消費されている | 目的 |
 
 7 と 10 は実際のキーが必要で、少額の消費を伴います。
@@ -170,14 +173,15 @@ cc-anymodel uninstall
 - `-openai`（本物の LiteLLM 1.115.0 と偽の OpenAI）: ツール呼び出しの往復、思考の引き継ぎ、`--effort`、残高切れの表示。`claude` を強制終了しても中継は残らない。中継の起動は 3〜4 秒（初回は約 10 秒）
 - 本物の OpenAI（`gpt-6.2-sol`、macOS、`-p`）: ファイル編集、複数ターンのツール呼び出し、並列ツール、サブエージェント、`--resume`、WebSearch が完走する。会話の記録と中継のログにキーは残らない
 - 公開したリリースの `install.sh`、`update`、`uninstall`（macOS と WSL）。前後で本体の設定と `claude` は変わらない。リリースの公開直後は、`update` が数分ほど前の版を最新とみなすことがある
-- `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、`-openai` では拒否する
+- `--bg` の会話は `claude` の終了後も続き、中継が先に止まるため、中継を使う提供元では拒否する
 - `claude` は作業フォルダ直下の `.claude/settings*.json` だけを読む（`-p` で確認）。`--worktree` はリポジトリ直下の設定を持ち込みうるため、I-5 の確認は最上位まで行う
+- `handoff`: 本体の会話の写しを `--resume` で開くと、ツールの呼び出しと結果を含む全体が別の提供元に届く。本体の共通指示と思考の署名は含まれない（偽の OpenAI で確認）
 - `-zai` のような指定は `claude` には存在しない
 
 **未検証**
 
-- 直結の3社との実際の通信。`-openai` の無料クレジットからの消費、画像の入力
-- `handoff`: 会話ファイルは公開仕様ではなく、別の提供元が過去の思考の署名を受け付けるかも不明
+- Gemini と直結の3社との本物の通信。`-openai` の無料クレジットからの消費、画像の入力
+- `handoff` の、画面での続きと巨大な会話（数百 MB）
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` が中継のモデルに効くこと
 
 ## 10. 決定事項と未決事項
@@ -189,10 +193,11 @@ cc-anymodel uninstall
 3. 名称は `cc-anymodel`（リポジトリは `ccAnymodel`）とする。README、`help`、GitHub の説明に「Claude Code を別の提供元のモデルで動かす非公式 CLI」と書く
 4. codexSwitch も `codex-anymodel`（リポジトリは `codexAnymodel`）に改名し、保存場所も `~/.codex-anymodel` などに変える。以前の設定と会話は自動では引き継がない。この文書の「codexSwitch」は改名前の 0.2.6 を指す
 5. 既存の「AnyModel」と名前が近いことは承知のうえで、この名称を使う。README に無関係であることを書く
+6. 提供元とモデルは設定ファイルのデータにし、特定のモデルに依存しない。`init` の最初の提供元は、cc-anymodel が GPT と Gemini、codex-anymodel が Claude と Gemini
 
 ### codexSwitch と揃えるもの
 
-提供元の指定（`-zai` など）、管理コマンド、キーファイルの形式、`~/.config/<コマンド名>/config.toml` の書き方を揃える。コードの共有ライブラリは作らない。接続の形式（Messages と Responses）と起動するもの（端末の CLI とデスクトップアプリ）が違い、共通部分が小さいため。
+提供元の指定（`-gemini` など）、管理コマンド、キーファイルの形式、`~/.config/<コマンド名>/config.toml` の書き方、中継（`relay/`）を揃える。コードの共有ライブラリは作らない。接続の形式（Messages と Responses）と起動するもの（端末の CLI とデスクトップアプリ）が違い、共通部分が小さいため。
 
 ## 11. 進め方
 

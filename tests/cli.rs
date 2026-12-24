@@ -53,9 +53,10 @@ impl Sandbox {
         s
     }
 
-    /// A sandbox with a key for every direct provider.
+    /// A sandbox set up for every direct provider, with keys.
     fn ready() -> Self {
         let s = Self::new();
+        s.ok(&["init", "-zai", "-openrouter", "-refuseless"]);
         for p in ["zai", "openrouter", "refuseless"] {
             s.key(p);
         }
@@ -532,6 +533,7 @@ fn claude_replaces_the_process() {
 #[test]
 fn claude_bin_from_config_and_missing_claude() {
     let s = Sandbox::ready();
+    let zai = include_str!("../presets/zai.toml");
     std::fs::rename(s.path("bin/claude"), s.path("other-claude")).unwrap();
     let o = s
         .cmd(&["-zai"])
@@ -543,7 +545,10 @@ fn claude_bin_from_config_and_missing_claude() {
 
     s.write(
         "c.toml",
-        &format!("claude_bin = \"{}\"\n", s.path("other-claude").display()),
+        &format!(
+            "claude_bin = \"{}\"\n{zai}",
+            s.path("other-claude").display()
+        ),
     );
     let cfg = s.path("c.toml").display().to_string();
     s.ok(&["--config", &cfg, "-zai", "x"]);
@@ -568,7 +573,7 @@ fn config_overrides_and_validation() {
     s.chmod("home/other.key", 0o600);
     s.write(
         "home/.config/cc-anymodel/config.toml",
-        "config_dir = \"~/elsewhere\"\n[providers.zai]\nmodel = \"m1\"\n\
+        "config_dir = \"~/elsewhere\"\n[providers.zai]\nmodels = [{ name = \"m1\" }]\n\
          key_file = \"~/other.key\"\nbase_url = \"http://127.0.0.1:9/x\"\n",
     );
     s.ok(&["-zai"]);
@@ -578,7 +583,8 @@ fn config_overrides_and_validation() {
     assert_eq!(tiers(&env), ["m1"; 5]);
     assert!(env["CLAUDE_CONFIG_DIR"].ends_with("home/elsewhere"));
 
-    let url = |u: &str| format!("[providers.zai]\nbase_url = \"{u}\"\n");
+    let url =
+        |u: &str| format!("[providers.zai]\nmodels = [{{ name = \"m\" }}]\nbase_url = \"{u}\"\n");
     for good in [
         "https://example.com/a",
         "http://localhost:1",
@@ -600,8 +606,10 @@ fn config_overrides_and_validation() {
     bad.extend(
         [
             "typo = 1\n",
-            "[providers.gemini]\n",
-            "[providers.zai]\neffort = \"high\"\n",
+            "[providers.zai]\nmodels = [{ name = \"m\" }]\n",
+            "[providers.zai]\nmodels = []\nbase_url = \"https://a\"\n",
+            "[providers.zai]\nmodels = [{ name = \"m\" }]\nbase_url = \"https://a\"\ntypo = 1\n",
+            "[providers.p]\nmodels = [{ name = \"m\" }]\nbase_url = \"https://a\"\n",
             "config_dir = \"~/.claude\"\n",
             "config_dir = \"~/.claude/sub\"\n",
             "config_dir = \"~\"\n",
@@ -626,6 +634,7 @@ fn config_overrides_and_validation() {
 #[test]
 fn keys_are_checked_and_never_shown() {
     let s = Sandbox::new();
+    s.ok(&["init", "-zai"]);
     let o = s.run(&["-zai"]);
     assert!(!o.status.success() && !s.launched());
     assert!(err(&o).contains("zai.key"));
@@ -635,7 +644,7 @@ fn keys_are_checked_and_never_shown() {
     let o = s.ok(&["-zai"]);
     assert!(err(&o).contains("chmod 600"), "{}", err(&o));
     assert!(o.stdout.is_empty(), "launch output must go to stderr");
-    for o in [o, s.ok(&["status"]), s.ok(&["init"])] {
+    for o in [o, s.ok(&["status"]), s.ok(&["init", "-zai"])] {
         assert!(!out(&o).contains(KEY) && !err(&o).contains(KEY));
     }
 
@@ -729,7 +738,8 @@ fn version_and_help() {
     assert!(!s.launched());
     for args in [
         &["status", "x"][..],
-        &["init", "-zai"],
+        &["init", "zai"],
+        &["init", "-nosuch"],
         &["help", "x"],
         &["update", "--help"],
         &["uninstall", "-y"],
@@ -739,20 +749,9 @@ fn version_and_help() {
 }
 
 #[test]
-fn unfinished_features_fail_clearly() {
-    let s = Sandbox::ready();
-    for args in [&["handoff", "x"][..], &["handoff"]] {
-        let o = s.run(args);
-        assert!(!o.status.success(), "{args:?}");
-        assert!(err(&o).contains("まだ使えません"), "{}", err(&o));
-        assert!(!s.launched());
-    }
-}
-
-#[test]
 fn init_creates_directories_once_and_overwrites_nothing() {
     let s = Sandbox::new();
-    let o = s.ok(&["init"]);
+    let o = s.ok(&["init", "-zai"]);
     assert!(out(&o).contains("zai.key"));
     for d in ["home/.config/cc-anymodel", "home/.cc-anymodel"] {
         let mode = std::fs::metadata(s.path(d)).unwrap().permissions().mode();
@@ -763,7 +762,7 @@ fn init_creates_directories_once_and_overwrites_nothing() {
 
     s.write("home/.config/cc-anymodel/zai.key", "mine");
     s.write("home/.cc-anymodel/history", "keep");
-    s.ok(&["init"]);
+    s.ok(&["init", "-zai"]);
     assert_eq!(
         std::fs::read_to_string(s.path("home/.config/cc-anymodel/zai.key")).unwrap(),
         "mine"
@@ -773,8 +772,7 @@ fn init_creates_directories_once_and_overwrites_nothing() {
 
 #[test]
 fn status_shows_providers_keys_and_claude() {
-    let s = Sandbox::new();
-    s.key("zai");
+    let s = Sandbox::ready();
     let mut c = s.cmd(&["status"]);
     c.env("ANTHROPIC_AUTH_TOKEN", "parent");
     let o = c.output().unwrap();
@@ -825,7 +823,7 @@ fn the_main_claude_files_are_untouched() {
         m
     };
     let before = snap();
-    s.ok(&["init"]);
+    s.ok(&["init", "-zai"]);
     s.ok(&["-zai"]);
     s.ok(&["--model", "opus"]);
     s.ok(&["status"]);
@@ -881,20 +879,45 @@ exec >&-
 while [ "$(ps -o ppid= -p $$ | tr -d ' ')" = "$PPID" ]; do sleep 0.1; done
 "#;
 
-/// Puts a fake relay where `init -openai` installs the real one.
-fn with_relay() -> Sandbox {
-    let s = Sandbox::ready();
-    s.key("openai");
-    s.executable("bin/uv",
-        "#!/bin/sh\nprintf '%s\\0' \"$@\" >> \"$FAKE_REC/uv-args\"\n[ \"$1\" = venv ] && mkdir -p venv/bin && cp \"$FAKE_PYTHON\" venv/bin/python\n[ -z \"$FAKE_UV_FAILS\" ]\n".as_bytes());
+const CONFIG: &str = "home/.config/cc-anymodel/config.toml";
+
+/// A `uv` that puts the fake relay where the real one would go.
+fn with_uv() -> Sandbox {
+    let s = Sandbox::new();
+    s.executable("bin/uv", FAKE_UV.as_bytes());
     s.executable("python", FAKE_PYTHON.as_bytes());
-    let o = s
-        .cmd(&["init", "-openai"])
+    s
+}
+
+const FAKE_UV: &str = r#"#!/bin/sh
+printf '%s\0' "$@" >> "$FAKE_REC/uv-args"
+[ "$1" = venv ] && mkdir -p venv/bin && cp "$FAKE_PYTHON" venv/bin/python
+[ -z "$FAKE_UV_FAILS" ]
+"#;
+
+fn init_with_uv(s: &Sandbox, args: &[&str]) -> Output {
+    s.cmd(args)
         .env("FAKE_PYTHON", s.path("python"))
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// Set up for every direct provider and OpenAI.
+fn with_relay() -> Sandbox {
+    let s = with_uv();
+    let o = init_with_uv(
+        &s,
+        &["init", "-openai", "-zai", "-openrouter", "-refuseless"],
+    );
     assert!(o.status.success(), "{}", err(&o));
+    for p in ["openai", "zai", "openrouter", "refuseless"] {
+        s.key(p);
+    }
     s
+}
+
+fn relay_given(s: &Sandbox) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(s.path("rec/relay-given")).unwrap()).unwrap()
 }
 
 fn alive(pid: &str) -> bool {
@@ -928,8 +951,12 @@ fn openai_goes_through_the_relay_and_claude_never_sees_the_key() {
 
     let given: serde_json::Value =
         serde_json::from_slice(&std::fs::read(s.path("rec/relay-given")).unwrap()).unwrap();
-    assert_eq!(given["key"], KEY);
-    assert_eq!(given["upstream"], "https://api.openai.com/v1");
+    let route = &given["routes"][0];
+    assert_eq!(route["key"], KEY);
+    assert_eq!(route["model"], "*");
+    assert_eq!(route["provider"], "openai");
+    assert_eq!(route["params"]["store"], false);
+    assert!(route["upstream"].is_null());
     assert_eq!(given["token"], env["ANTHROPIC_AUTH_TOKEN"].as_str());
     assert!(env["ANTHROPIC_AUTH_TOKEN"].len() >= 32);
     // The key is in neither argv nor the environment, which `ps` can show.
@@ -978,16 +1005,16 @@ fn a_relay_that_fails_to_start_stops_the_launch_with_its_reason() {
 
 #[test]
 fn openai_without_an_up_to_date_relay_points_to_init() {
-    let s = Sandbox::ready();
+    let s = Sandbox::new();
     s.key("openai");
     let o = s.run(&["-openai"]);
     assert!(!o.status.success());
-    assert!(err(&o).contains("cc-anymodel init -openai"), "{}", err(&o));
+    assert!(err(&o).contains("cc-anymodel init"), "{}", err(&o));
 
     let s = with_relay();
     s.write(&format!("{RELAY}/requirements.txt"), "older\n");
     let o = s.run(&["-openai"]);
-    assert!(err(&o).contains("cc-anymodel init -openai"), "{}", err(&o));
+    assert!(err(&o).contains("cc-anymodel init"), "{}", err(&o));
     assert!(!s.launched());
 }
 
@@ -1012,9 +1039,8 @@ fn the_relay_is_installed_from_pinned_hashes_only_when_asked() {
     let lock = std::fs::read_to_string(s.path(&format!("{RELAY}/requirements.txt"))).unwrap();
     assert!(lock.contains("litellm==") && lock.contains("--hash=sha256:"));
 
-    // Without -openai nothing is installed and uv is not needed.
+    // For direct providers nothing is installed and uv is not needed.
     let s = Sandbox::ready();
-    s.ok(&["init"]);
     assert!(!s.path(RELAY).exists());
     let o = s.run(&["init", "-openai"]);
     assert!(!o.status.success());
@@ -1033,6 +1059,182 @@ fn a_failed_relay_install_is_not_taken_for_a_finished_one() {
         .unwrap();
     assert!(!o.status.success());
     assert!(!s.run(&["-openai", "-p", "x"]).status.success());
+    assert!(!s.launched());
+}
+
+// --- providers as data ------------------------------------------------------
+
+#[test]
+fn a_first_init_sets_up_gpt_and_gemini() {
+    let s = with_uv();
+    let o = init_with_uv(&s, &["init"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let config = std::fs::read_to_string(s.path(CONFIG)).unwrap();
+    assert!(config.contains("[providers.openai]") && config.contains("[providers.gemini]"));
+    assert!(!config.contains("[providers.zai]\n"));
+
+    s.key("gemini");
+    s.ok(&["-gemini", "-p", "x"]);
+    let env = s.env();
+    assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "gemini-4-carbon");
+    assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "gemini-4-hydrogen");
+    assert_eq!(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "1048576");
+    assert_eq!(relay_given(&s)["routes"][0]["provider"], "gemini");
+
+    // Another preset is added; the user's own changes stay.
+    s.write(CONFIG, &config.replace("gemini-4-carbon", "gemini-mine"));
+    s.ok(&["init", "-zai"]);
+    s.ok(&["init", "-zai"]);
+    let config = std::fs::read_to_string(s.path(CONFIG)).unwrap();
+    assert!(config.contains("gemini-mine"));
+    assert_eq!(config.matches("[providers.zai]\n").count(), 1);
+}
+
+#[test]
+fn any_litellm_provider_works_from_the_config_alone() {
+    let s = with_uv();
+    assert!(init_with_uv(&s, &["init"]).status.success());
+    s.write(
+        CONFIG,
+        "[providers.my-azure]\nlitellm = \"azure\"\nbase_url = \"https://x.example\"\n\
+         models = [{ name = \"big\", context = 5000 }, { name = \"other\", context = 7000 }]\n\
+         litellm_params = { api_version = \"v9\" }\n",
+    );
+    s.key("my-azure");
+    s.ok(&["-my-azure", "-p", "x"]);
+    assert_eq!(tiers(&s.env()), ["big"; 5]);
+    let given = &relay_given(&s)["routes"][0];
+    assert_eq!(given["provider"], "azure");
+    assert_eq!(given["upstream"], "https://x.example");
+    assert_eq!(given["params"]["api_version"], "v9");
+    s.ok(&["-my-azure", "--model", "other", "-p", "x"]);
+    assert_eq!(s.env()["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "7000");
+
+    // Known but not set up: say how. Unknown: it is claude's to judge.
+    s.forget();
+    let o = s.run(&["-zai"]);
+    assert!(err(&o).contains("cc-anymodel init -zai"), "{}", err(&o));
+    assert!(!s.launched());
+}
+
+#[test]
+fn every_preset_is_valid() {
+    let s = with_uv();
+    let all = ["-openai", "-gemini", "-zai", "-openrouter", "-refuseless"];
+    let mut args = vec!["init"];
+    args.extend(all);
+    let o = init_with_uv(&s, &args);
+    assert!(o.status.success(), "{}", err(&o));
+    for flag in all {
+        s.key(&flag[1..]);
+        s.ok(&[flag, "-p", "x"]);
+        let env = s.env();
+        assert_eq!(
+            env["ANTHROPIC_BASE_URL"].starts_with("http://127.0.0.1:"),
+            ["-openai", "-gemini"].contains(&flag)
+        );
+    }
+}
+
+// --- handoff -----------------------------------------------------------------
+
+const ID: &str = "11111111-2222-4333-8444-555555555555";
+
+fn with_conversation(s: &Sandbox) -> String {
+    let cwd = s.path("work").canonicalize().unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let lines = [
+        serde_json::json!({"type":"bridge-session","sessionId":ID,"secret":"BRIDGE"}),
+        serde_json::json!({"type":"user","uuid":"u1","parentUuid":null,"cwd":cwd,
+            "message":{"role":"user","content":"hello"}}),
+        serde_json::json!({"type":"attachment","uuid":"x1","parentUuid":"u1","cwd":cwd,
+            "attachment":{"type":"instructions","files":["MAIN-CLAUDE-MD"]}}),
+        serde_json::json!({"type":"assistant","uuid":"a1","parentUuid":"x1","cwd":cwd,
+            "message":{"role":"assistant","content":[{"type":"thinking","thinking":"t","signature":"SIG"}],
+            "usage":{"input_tokens":5,"cache_read_input_tokens":1000}}}),
+        serde_json::json!({"type":"assistant","uuid":"a2","parentUuid":"a1","cwd":cwd,
+            "message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}),
+        serde_json::json!({"type":"custom-title","customTitle":"Login screen fix","sessionId":ID}),
+    ];
+    let mut text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    text.push_str("{\"type\":\"user\",\"uuid\":\"half");
+    s.write(&format!("home/.claude/projects/-work/{ID}.jsonl"), &text);
+    text
+}
+
+fn with_input(s: &Sandbox, args: &[&str], input: &str) -> Output {
+    let mut child = s
+        .cmd(args)
+        .current_dir(s.path("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn handoff_copies_what_another_provider_can_read_and_resumes_it() {
+    let s = Sandbox::ready();
+    let original = with_conversation(&s);
+    let copy = format!("home/.cc-anymodel/projects/-work/{ID}.jsonl");
+
+    let o = with_input(&s, &["handoff", "login", "screen", "-zai"], "n\n");
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("Login screen fix") && out(&o).contains("1005"));
+    assert!(!s.launched() && !s.path(&copy).exists());
+
+    for query in ["login screen", ID] {
+        s.forget();
+        let o = with_input(&s, &["handoff", query, "-zai"], "y\n");
+        assert!(o.status.success(), "{}", err(&o));
+        assert_eq!(s.args(), ["--resume", ID, "--fork-session"]);
+        let env = s.env();
+        assert!(env["ANTHROPIC_BASE_URL"].contains("z.ai"));
+        assert_eq!(
+            Path::new(&env["PWD"]).canonicalize().unwrap(),
+            s.path("work").canonicalize().unwrap()
+        );
+    }
+    let copied = std::fs::read_to_string(s.path(&copy)).unwrap();
+    let lines: Vec<serde_json::Value> = copied
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{copied}");
+    assert_eq!(lines[1]["uuid"], "a2");
+    assert_eq!(lines[1]["parentUuid"], "u1", "the chain skips the thinking");
+    assert!(
+        ["SIG", "BRIDGE", "MAIN-CLAUDE-MD"]
+            .iter()
+            .all(|t| !copied.contains(t))
+    );
+    // The main conversation is as it was.
+    let main = s.path(&format!("home/.claude/projects/-work/{ID}.jsonl"));
+    assert_eq!(std::fs::read_to_string(main).unwrap(), original);
+}
+
+#[test]
+fn handoff_does_not_guess() {
+    let s = Sandbox::ready();
+    let text = with_conversation(&s);
+    s.write(
+        "home/.claude/projects/-work/99999999-2222-4333-8444-555555555555.jsonl",
+        &text,
+    );
+    let o = with_input(&s, &["handoff", "login", "-zai"], "y\n");
+    assert!(!o.status.success());
+    assert!(err(&o).contains(ID) && err(&o).contains("99999999-"));
+    for args in [
+        &["handoff", "no such chat", "-zai"][..],
+        &["handoff", "-zai"],
+        &["handoff", "login"],
+        &["handoff", "login", "-zai", "-openrouter"],
+    ] {
+        assert!(!with_input(&s, args, "y\n").status.success(), "{args:?}");
+    }
     assert!(!s.launched());
 }
 
@@ -1243,7 +1445,8 @@ fn through_the_real_relay(fake_args: &[&str]) -> (Output, Vec<serde_json::Value>
     s.write(
         "home/.config/cc-anymodel/config.toml",
         &format!(
-            "[providers.openai]\nbase_url = \"http://127.0.0.1:{}/v1\"\n",
+            "{}base_url = \"http://127.0.0.1:{}/v1\"\n",
+            include_str!("../presets/openai.toml"),
             port.trim()
         ),
     );
@@ -1269,7 +1472,7 @@ fn through_the_real_relay(fake_args: &[&str]) -> (Output, Vec<serde_json::Value>
     (o, calls)
 }
 
-// The next two need `claude`, `python3` and `cc-anymodel init -openai`:
+// The next two need `claude`, `python3` and `cc-anymodel init`:
 // `cargo test -- --ignored`
 
 #[test]

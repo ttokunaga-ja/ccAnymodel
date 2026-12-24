@@ -1,4 +1,5 @@
-//! Paths, providers, keys and the last-used state.
+//! Paths, providers, keys and the last-used state. Providers and models are
+//! data in the config file; the code knows none of them.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -7,90 +8,85 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Provider {
-    pub name: &'static str,
-    /// Model for the opus, sonnet and fable tiers and subagents.
-    pub model: String,
-    /// Model for the haiku tier.
-    pub small_model: String,
-    pub key_file: PathBuf,
+    #[serde(skip)]
+    pub name: String,
+    /// LiteLLM's name for the provider. Set: requests go through the relay.
+    pub litellm: Option<String>,
     /// Anthropic-compatible endpoint; Claude Code appends `/v1/messages`.
-    /// With a relay, the OpenAI-compatible one the relay sends to.
-    pub base_url: String,
-    /// Whether requests go through the relay.
-    pub relay: bool,
+    /// With a relay, where it sends to instead of LiteLLM's default.
+    pub base_url: Option<String>,
+    /// The first is the default, for the opus, sonnet and fable tiers and
+    /// subagents.
+    pub models: Vec<Model>,
+    /// Model for the haiku tier.
+    pub small_model: Option<String>,
+    key_file: Option<String>,
+    #[serde(default)]
+    pub litellm_params: toml::Table,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub name: String,
+    pub context: Option<u32>,
 }
 
 pub struct Config {
+    pub path: PathBuf,
     pub claude_bin: Option<PathBuf>,
     /// CLAUDE_CONFIG_DIR of the launched Claude Code.
     pub config_dir: PathBuf,
     pub providers: Vec<Provider>,
 }
 
-/// name, model, haiku model, base URL, relay
-const PROVIDERS: [(&str, &str, &str, &str, bool); 4] = [
-    (
-        "zai",
-        "glm-5.4[1m]",
-        "glm-5.3-flash[1m]",
-        "https://api.z.ai/api/anthropic",
-        false,
-    ),
-    (
-        "openrouter",
-        "nex-agi/nex-n2.5-pro:free",
-        "nex-agi/nex-n2.5-pro:free",
-        "https://openrouter.ai/api",
-        false,
-    ),
-    (
-        "refuseless",
-        "glm-5.3-abliterated",
-        "glm-5.3-abliterated",
-        "https://api.refuseless.com",
-        false,
-    ),
-    (
-        "openai",
-        "gpt-6.2-sol",
-        "gpt-6-luna",
-        "https://api.openai.com/v1",
-        true,
-    ),
+/// Ready-made entries for the config file.
+const PRESETS: [(&str, &str); 5] = [
+    ("openai", include_str!("../presets/openai.toml")),
+    ("gemini", include_str!("../presets/gemini.toml")),
+    ("zai", include_str!("../presets/zai.toml")),
+    ("openrouter", include_str!("../presets/openrouter.toml")),
+    ("refuseless", include_str!("../presets/refuseless.toml")),
 ];
+const HEADER: &str = include_str!("../presets/header.toml");
+/// What `init` sets up, and what applies while there is no config file.
+pub const DEFAULT: [&str; 2] = ["openai", "gemini"];
 
-/// Context windows from codex-anymodel's catalogs. It bundles none for Z.ai.
-pub fn context_window(model: &str) -> Option<u32> {
-    match model {
-        // They take 1,050,000, but a request above this costs twice as much.
-        m if m.starts_with("gpt-6") => Some(272_000),
-        "nex-agi/nex-n2.5-pro:free" | "inclusionai/ling-3.0-flash-vl:free" => Some(262_144),
-        "nvidia/nemotron-3-ultra-550b-a55b:free" => Some(1_000_000),
-        "glm-5.3-abliterated"
-        | "glm-5.3-flash-abliterated"
-        | "deepseek-v4.1-flash-abliterated"
-        | "deepseek-v4.1-flash-fast"
-        | "minimax-m3.1-flash" => Some(1_048_576),
-        _ => None,
-    }
+pub fn preset(name: &str) -> Option<&'static str> {
+    PRESETS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
 }
 
-#[derive(Deserialize, Default)]
+/// A new config file with these presets.
+pub fn new_file(presets: &[&str]) -> String {
+    std::iter::once(HEADER)
+        .chain(presets.iter().filter_map(|n| preset(n)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `-zai` → `zai`. Shorter words are claude's own flags, such as `-p`.
+pub fn provider_flag(arg: &str) -> Option<&str> {
+    arg.strip_prefix('-').filter(|n| is_provider_name(n))
+}
+
+fn is_provider_name(name: &str) -> bool {
+    name.len() >= 3
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
     claude_bin: Option<String>,
     config_dir: Option<String>,
     #[serde(default)]
-    providers: BTreeMap<String, FileProvider>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileProvider {
-    model: Option<String>,
-    key_file: Option<String>,
-    base_url: Option<String>,
+    providers: BTreeMap<String, Provider>,
 }
 
 pub fn home() -> PathBuf {
@@ -110,58 +106,51 @@ fn expand(p: &str) -> PathBuf {
     }
 }
 
+/// The config file, and whether the user named it.
+pub fn file_path(explicit: Option<&Path>) -> (PathBuf, bool) {
+    let named = explicit.map(Path::to_path_buf).or_else(|| {
+        std::env::var_os("CC_ANYMODEL_CONFIG")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    });
+    let required = named.is_some();
+    (
+        named.unwrap_or_else(|| own_dir().join("config.toml")),
+        required,
+    )
+}
+
 impl Config {
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
-        let explicit = explicit.map(Path::to_path_buf).or_else(|| {
-            std::env::var_os("CC_ANYMODEL_CONFIG")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        });
-        let required = explicit.is_some();
-        let path = explicit.unwrap_or_else(|| own_dir().join("config.toml"));
-        let file: FileConfig = match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text)
-                .with_context(|| format!("設定ファイルの形式が不正です: {}", path.display()))?,
-            Err(e) if !required && e.kind() == ErrorKind::NotFound => FileConfig::default(),
+        let (path, required) = file_path(explicit);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if !required && e.kind() == ErrorKind::NotFound => new_file(&DEFAULT),
             Err(e) => {
                 return Err(e)
                     .with_context(|| format!("設定ファイルを読めません: {}", path.display()));
             }
         };
-
-        let mut providers: Vec<Provider> = PROVIDERS
-            .iter()
-            .map(|&(name, model, small_model, base_url, relay)| Provider {
-                name,
-                model: model.to_owned(),
-                small_model: small_model.to_owned(),
-                key_file: own_dir().join(format!("{name}.key")),
-                base_url: base_url.to_owned(),
-                relay,
-            })
-            .collect();
-        for (name, f) in file.providers {
-            let Some(p) = providers.iter_mut().find(|p| p.name == name) else {
-                bail!(
-                    "設定ファイル {} の [providers.{name}] は使えません。書けるのは zai、openrouter、refuseless、openai です",
-                    path.display()
-                );
+        let file: FileConfig = toml::from_str(&text)
+            .with_context(|| format!("設定ファイルの形式が不正です: {}", path.display()))?;
+        let mut providers = Vec::new();
+        for (name, mut p) in file.providers {
+            let wrong = if !is_provider_name(&name) {
+                "の名前は、小文字で始まる 3 文字以上の英小文字・数字・-・_ にしてください"
+            } else if p.models.is_empty() {
+                "の models にモデルを 1 つ以上書いてください"
+            } else if p.litellm.is_none() && p.base_url.is_none() {
+                "には litellm か base_url が必要です"
+            } else if p.litellm.is_none() && !p.litellm_params.is_empty() {
+                "の litellm_params は litellm と一緒に使います"
+            } else if p.base_url.as_deref().is_some_and(|u| !allowed_base_url(u)) {
+                "の base_url は https か、ループバックの http にしてください"
+            } else {
+                p.name = name;
+                providers.push(p);
+                continue;
             };
-            if let Some(model) = f.model {
-                p.small_model = model.clone();
-                p.model = model;
-            }
-            if let Some(v) = f.key_file {
-                p.key_file = expand(&v);
-            }
-            if let Some(url) = f.base_url {
-                if !allowed_base_url(&url) {
-                    bail!(
-                        "[providers.{name}] の base_url は https か、ループバックの http にしてください"
-                    );
-                }
-                p.base_url = url;
-            }
+            bail!("{} の [providers.{name}] {wrong}", path.display());
         }
 
         let config_dir = file
@@ -170,6 +159,7 @@ impl Config {
             .map_or_else(|| home().join(".cc-anymodel"), expand);
         check_config_dir(&config_dir)?;
         Ok(Self {
+            path,
             claude_bin: file.claude_bin.as_deref().map(expand),
             config_dir,
             providers,
@@ -180,8 +170,14 @@ impl Config {
         self.providers
             .iter()
             .find(|p| p.name == name)
-            .with_context(|| {
-                format!("提供元 {name} は使えません。-zai などを指定して起動し直してください")
+            .with_context(|| match preset(name) {
+                Some(_) => format!(
+                    "-{name} はまだ設定にありません。cc-anymodel init -{name} で追加できます"
+                ),
+                None => format!(
+                    "-{name} は使えません。{} に [providers.{name}] を書くと使えます",
+                    self.path.display()
+                ),
             })
     }
 
@@ -290,8 +286,26 @@ pub fn is_valid_key(key: &str) -> bool {
 }
 
 impl Provider {
+    pub fn model(&self) -> &str {
+        &self.models[0].name
+    }
+
+    pub fn small_model(&self) -> &str {
+        self.small_model.as_deref().unwrap_or(self.model())
+    }
+
+    pub fn context(&self, model: &str) -> Option<u32> {
+        self.models.iter().find(|m| m.name == model)?.context
+    }
+
+    pub fn key_file(&self) -> PathBuf {
+        self.key_file
+            .as_deref()
+            .map_or_else(|| own_dir().join(format!("{}.key", self.name)), expand)
+    }
+
     pub fn read_key(&self) -> Result<String> {
-        let path = &self.key_file;
+        let path = &self.key_file();
         let text = std::fs::read_to_string(path).with_context(|| {
             format!(
                 "-{} の API キーを読めません: {}（cc-anymodel init で置き場所を確認できます）",

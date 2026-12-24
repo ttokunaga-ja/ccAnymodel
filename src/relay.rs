@@ -1,7 +1,7 @@
-//! The relay between Claude Code and OpenAI: LiteLLM in an environment of its
+//! The relay between Claude Code and other APIs: LiteLLM in an environment of its
 //! own, installed on request and run once per launch.
 
-use crate::config::{create_private_dir, home, write_context};
+use crate::config::{Provider, create_private_dir, home, write_context};
 use anyhow::{Context, Result, bail};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,9 +14,8 @@ use std::time::Duration;
 
 /// The lock is written last, so its presence marks a finished installation.
 const LOCK: &str = "requirements.txt";
-const FILES: [(&str, &str); 3] = [
+const FILES: [(&str, &str); 2] = [
     ("relay.py", include_str!("../relay/relay.py")),
-    ("config.yaml", include_str!("../relay/config.yaml")),
     (LOCK, include_str!("../relay/requirements.txt")),
 ];
 const PYTHON: &str = "venv/bin/python";
@@ -100,7 +99,7 @@ pub fn install() -> Result<()> {
 /// Runs inside `dir`, so that no project's uv settings apply.
 fn uv(dir: &Path, args: &[&str]) -> Result<()> {
     let status = Command::new("uv").args(args).current_dir(dir).status().context(
-        "-openai の中継を入れるには uv が必要です（https://docs.astral.sh/uv/getting-started/installation/）",
+        "中継（LiteLLM）を入れるには uv が必要です（https://docs.astral.sh/uv/getting-started/installation/）",
     )?;
     if !status.success() {
         bail!(
@@ -113,10 +112,11 @@ fn uv(dir: &Path, args: &[&str]) -> Result<()> {
 
 /// Starts a relay that ends together with this process, which goes on to become
 /// `claude` under the same process ID.
-pub fn start(upstream: &str, key: &str) -> Result<Relay> {
+pub fn start(p: &Provider, key: &str) -> Result<Relay> {
     if !is_installed() {
         bail!(
-            "-openai の中継がないか、この版と合っていません。cc-anymodel init -openai を実行してください"
+            "-{} に必要な中継がないか、この版と合っていません。cc-anymodel init を実行してください",
+            p.name
         );
     }
     let dir = dir();
@@ -148,8 +148,13 @@ pub fn start(upstream: &str, key: &str) -> Result<Relay> {
         .context("中継を起動できません")?;
 
     let given = serde_json::json!({
-        "upstream": upstream,
-        "key": key,
+        "routes": [{
+            "model": "*",
+            "provider": p.litellm,
+            "params": p.litellm_params,
+            "upstream": p.base_url,
+            "key": key,
+        }],
         "token": token,
         "parent": std::process::id(),
     });

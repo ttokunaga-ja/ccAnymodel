@@ -1,0 +1,5 @@
+# Z.ai Coding Plan（直結）
+[providers.zai]
+base_url = "https://api.z.ai/api/anthropic"
+models = [{ name = "glm-5.4[1m]" }, { name = "glm-5.3-flash[1m]" }]
+small_model = "glm-5.3-flash[1m]"

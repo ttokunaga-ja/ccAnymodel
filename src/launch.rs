@@ -1,6 +1,6 @@
 //! Builds the isolated environment and becomes `claude`.
 
-use crate::config::{Config, State, context_window, create_private_dir, home};
+use crate::config::{Config, State, create_private_dir, home};
 use crate::relay;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
@@ -85,12 +85,12 @@ fn set_provider(
         }
     };
     let p = cfg.provider(&name)?;
-    if p.relay
+    if p.litellm.is_some()
         && let Some(a) = options
             .iter()
             .find(|a| ["--bg", "--background"].contains(a))
     {
-        bail!("{a} は -openai では使えません。会話より先に中継が止まるためです");
+        bail!("{a} は中継を使う提供元では使えません。会話より先に中継が止まるためです");
     }
     let key = p.read_key()?;
     let model = given.map(str::to_owned).or(last_model);
@@ -98,7 +98,7 @@ fn set_provider(
     // A concrete model takes over every tier; an alias picks one of them.
     let [opus, sonnet, haiku, fable, subagent] = match &model {
         Some(m) if alias(m).is_none() => [m.as_str(); 5],
-        _ => [&p.model, &p.model, &p.small_model, &p.model, &p.model].map(String::as_str),
+        _ => [p.model(), p.model(), p.small_model(), p.model(), p.model()],
     };
     let effective = match &model {
         None => opus,
@@ -119,12 +119,12 @@ fn set_provider(
     if given.is_none() {
         cmd.env("ANTHROPIC_MODEL", model.as_deref().unwrap_or(opus));
     }
-    if let Some(window) = context_window(effective) {
+    if let Some(window) = p.context(effective) {
         cmd.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string());
     }
 
     create_private_dir(&cfg.config_dir)?;
-    let (base_url, token) = if p.relay {
+    let (base_url, token) = if p.litellm.is_some() {
         // The relay is on this machine; a proxy could not reach it.
         for name in ["NO_PROXY", "no_proxy"] {
             let hosts = std::env::var(name).unwrap_or_default();
@@ -132,10 +132,10 @@ fn set_provider(
             cmd.env(name, hosts.join(",").trim_start_matches(','));
         }
         cmd.env("CLAUDE_CODE_ALWAYS_ENABLE_EFFORT", "1");
-        let relay = relay::start(&p.base_url, &key)?;
+        let relay = relay::start(p, &key)?;
         (relay.base_url, relay.token)
     } else {
-        (p.base_url.clone(), key)
+        (p.base_url.clone().unwrap_or_default(), key)
     };
     cmd.env("ANTHROPIC_BASE_URL", base_url)
         .env("ANTHROPIC_AUTH_TOKEN", token);

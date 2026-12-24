@@ -1,0 +1,12 @@
+# OpenAI（GPT）  キー: https://platform.openai.com/api-keys
+# 入力が 272,000 トークンを超えると単価が 2 倍になるため、その手前で圧縮する。
+[providers.openai]
+litellm = "openai"
+models = [
+  { name = "gpt-6.2-sol", context = 272000 },
+  { name = "gpt-6.3-astra", context = 272000 },
+  { name = "gpt-6-luna", context = 272000 },
+]
+small_model = "gpt-6-luna"
+# OpenAI に応答を保存させず、Claude Code の端末識別子を送らない。
+litellm_params = { store = false, additional_drop_params = ["user"] }

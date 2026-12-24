@@ -1,0 +1,9 @@
+# Google Gemini  キー: https://aistudio.google.com/apikey
+[providers.gemini]
+litellm = "gemini"
+models = [
+  { name = "gemini-4-carbon", context = 1048576 },
+  { name = "gemini-4-neon", context = 1048576 },
+  { name = "gemini-4-hydrogen", context = 1048576 },
+]
+small_model = "gemini-4-hydrogen"

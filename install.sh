@@ -41,4 +41,4 @@ if [ -z "$found" ]; then
 elif [ "$found" != "$BIN_DIR/cc-anymodel" ]; then
   echo "注意: 別の cc-anymodel が先に使われます: $found" >&2
 fi
-echo "次は cc-anymodel init を実行してください（OpenAI を使うなら cc-anymodel init -openai）"
+echo "次は cc-anymodel init を実行してください"

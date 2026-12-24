@@ -1,0 +1,8 @@
+# OpenRouter（直結）
+[providers.openrouter]
+base_url = "https://openrouter.ai/api"
+models = [
+  { name = "nex-agi/nex-n2.5-pro:free", context = 262144 },
+  { name = "nvidia/nemotron-3-ultra-550b-a55b:free", context = 1000000 },
+  { name = "inclusionai/ling-3.0-flash-vl:free", context = 262144 },
+]

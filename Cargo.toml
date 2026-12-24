@@ -1,6 +1,6 @@
 [package]
 name = "cc-anymodel"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "Run Claude Code on other model providers (unofficial)"
 license = "MIT"
